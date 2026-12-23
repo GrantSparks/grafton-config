@@ -194,7 +194,7 @@ impl<S> Node<S> {
             }
             (_, over) => {
                 if let Origin::Variable(_) = over.origin
-                    && let Some(other) = self.variable()
+                    && let Some(other) = self.first_variable()
                 {
                     return Err(Error::Syntax {
                         message: format!("sets the same value as {other}"),
@@ -208,13 +208,13 @@ impl<S> Node<S> {
     }
 
     /// The first variable that set this value or one inside it.
-    fn variable(&self) -> Option<&Origin> {
+    fn first_variable(&self) -> Option<&Origin> {
         match self.origin {
             Origin::Variable(_) => Some(&self.origin),
             _ => self
                 .children()
                 .into_iter()
-                .find_map(|(_, node)| node.variable()),
+                .find_map(|(_, node)| node.first_variable()),
         }
     }
 }
