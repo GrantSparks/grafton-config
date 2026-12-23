@@ -1,25 +1,16 @@
-#![warn(clippy::pedantic)]
-#![warn(clippy::nursery)]
-#![forbid(unsafe_code)]
+#![doc = include_str!("../README.md")]
 
 mod config;
-
-mod config_loader;
-
-mod token_expander;
-
+mod de;
 mod error;
+mod key_path;
+mod layer;
+mod loader;
+mod reference;
+mod tree;
+
+pub use config::Config;
 pub use error::Error;
-
-use serde::{de::DeserializeOwned, Serialize};
-
-pub use {config::GraftonConfig, config_loader::load_config_from_dir};
-
-pub trait GraftonConfigProvider: TokenExpandingConfig {
-    fn get_grafton_config(&self) -> &GraftonConfig;
-}
-
-pub trait TokenExpandingConfig:
-    'static + Send + Sync + DeserializeOwned + Serialize + std::fmt::Debug
-{
-}
+pub use key_path::KeyPath;
+pub use loader::Loader;
+pub use tree::Origin;

@@ -16,7 +16,4 @@ Cargo.lock
 # Project secrets should not be included in the git repository
 **/*.pem
 **/local.toml
-**/dev.toml
-**/test.toml
-**/prod.toml
 *.zip
