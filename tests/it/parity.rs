@@ -13,12 +13,16 @@ use crate::support::files;
 
 const DATES: &[&str] = &["2024-01-02", "03:04:05", "2024-01-02T03:04:05Z"];
 
+/// The texts in [`REPLACED`] that are not strings in a file.
+const TEXTS: &[&str] = &["false", "200", "2.5", "{ a = 2 }", "[2, 3]", "{ Size = 8 }"];
+
 #[rustfmt::skip]
 const VALUES: &[&str] = &[
     "true", "0", "-1", "255", "256", "0xff", "1_000", "9223372036854775807",
-    "9223372036854775808", "18446744073709551615", "1.0", "-1.5", "1e400", "inf", "nan",
+    "9223372036854775808", "18446744073709551615", "1.0", "-1.5", "1e39", "1e400", "inf", "nan",
     "''", "'a'", "'5'", "'::1'", "'Memory'", "[]", "[1]", "[1, 2]", "[1, 2, 3]", "[1, 'a']",
     "[[1], []]", "[{ a = 1 }]", "{}", "{ a = 1 }", "{ a = 'x', b = 2024-01-02 }", "{ 1 = 'x' }",
+    "{ 2024-01-02 = 'x' }",
     "{ secs = 1, nanos = 2 }", "{ Memory = {} }", "{ Disk = { path = 'p' } }",
     "{ Pair = [1, 2] }", "{ Pair = [1] }", "{ Size = 9 }", "{ Size = 9, Memory = {} }",
     "{ type = 'Disk', path = 'p' }", "{ type = 'Memory' }", "{ t = 'Size', c = 3 }",
@@ -29,10 +33,10 @@ const REPLACED: &[(&str, &str, &str)] = &[
     ("true", "false", "false"),
     ("1", "200", "200"),
     ("1.5", "2.5", "2.5"),
-    ("2024-01-02", "03:04:05", "03:04:05"),
-    ("[1]", "[1, 2]", "[1, 2]"),
-    ("{}", "{ a = 1 }", "{ a = 1 }"),
-    ("{}", "{ Size = 9 }", "{ Size = 9 }"),
+    ("2024-01-02", "04:05:06", "04:05:06"),
+    ("[1]", "[2, 3]", "[2, 3]"),
+    ("{}", "{ a = 2 }", "{ a = 2 }"),
+    ("{}", "{ Size = 8 }", "{ Size = 8 }"),
     ("'x'", "Memory", "'Memory'"),
 ];
 
@@ -120,6 +124,16 @@ fn load(value: &str, variables: &[(&str, &str)]) -> Option<Config> {
     loader.env(variables.iter().copied()).load().ok()
 }
 
+/// Reads every case as `T`. The ones in `differ` are read differently on purpose.
+///
+/// The cases are loaded for each type, because each has to start with nothing read.
+fn check<T: Debug + DeserializeOwned>(differ: &[&str]) {
+    let cases = Cases::new();
+    cases.compare::<Direct<T>>(differ);
+    cases.compare::<Flat<T>>(&[]);
+    cases.compare::<MaybeFlat<T>>(&[]);
+}
+
 impl Cases {
     fn new() -> Self {
         Self {
@@ -138,19 +152,28 @@ impl Cases {
         }
     }
 
-    /// Reads every case as `T`. The values in `differ` are the ones that `toml` reads differently.
-    fn check<T: Debug + DeserializeOwned>(&self, differ: &[&str]) {
-        self.compare::<Direct<T>>(differ);
-        self.compare::<Flat<T>>(&[]);
-        self.compare::<MaybeFlat<T>>(&[]);
-    }
-
     fn compare<T: Debug + DeserializeOwned>(&self, differ: &[&str]) {
         fn show<T: Debug, E>(result: Result<T, E>) -> String {
             result.map_or_else(|_| "an error".into(), |value| format!("{value:?}"))
         }
         let ours = |config: &Config| show(config.extract::<T>());
+        // If `T` can be read, whether that read everything.
+        let reads_all = |config: &Config| {
+            let read = config.extract::<T>().is_ok();
+            read.then(|| config.deny_unused().is_ok())
+        };
         for (value, text, config) in &self.files {
+            // Only a part of an array or a table can be left out.
+            if let Some(config) = config
+                && !value.contains(['[', '{'])
+            {
+                assert_ne!(
+                    reads_all(config),
+                    Some(false),
+                    "{value} as {}",
+                    type_name::<T>()
+                );
+            }
             let ours = config.as_ref().map_or_else(|| "an error".into(), ours);
             let theirs = show(toml::from_str::<T>(text));
             assert_eq!(
@@ -162,47 +185,57 @@ impl Cases {
         }
         for (text, replaced, expected) in &self.variables {
             assert_eq!(
-                ours(replaced),
-                ours(expected),
+                ours(replaced) != ours(expected),
+                differ.contains(text),
                 "the variable {text} as {}",
                 type_name::<T>()
             );
+            if let (Some(ours), Some(expected)) = (reads_all(replaced), reads_all(expected)) {
+                assert_eq!(
+                    ours,
+                    expected,
+                    "reading the variable {text} as {}",
+                    type_name::<T>()
+                );
+            }
         }
     }
 }
 
 #[test]
 fn types_read_as_they_do_with_toml() {
-    let cases = Cases::new();
-    cases.check::<bool>(&[]);
-    cases.check::<u8>(&[]);
-    cases.check::<i64>(&[]);
-    cases.check::<u64>(&[]);
-    cases.check::<f32>(&[]);
-    cases.check::<f64>(&[]);
-    cases.check::<char>(&[]);
-    cases.check::<IpAddr>(&[]);
-    cases.check::<Duration>(&[]);
-    cases.check::<Datetime>(&[]);
-    cases.check::<Date>(&[]);
-    cases.check::<Option<u16>>(&[]);
-    cases.check::<Vec<u8>>(&[]);
-    cases.check::<Vec<Value>>(&[]);
-    cases.check::<BTreeMap<u8, String>>(&[]);
-    cases.check::<Value>(&[]);
-    cases.check::<External>(&[]);
-    cases.check::<Internal>(&[]);
-    cases.check::<Adjacent>(&[]);
-    cases.check::<Untagged>(&[]);
-    cases.check::<Strict>(&[]);
-    // A date or time can be read as a string, but not as a table.
-    cases.check::<String>(DATES);
-    cases.check::<Table>(DATES);
-    cases.check::<BTreeMap<String, Value>>(DATES);
-    cases.check::<Defaults>(DATES);
+    check::<bool>(&[]);
+    check::<u8>(&[]);
+    check::<i64>(&[]);
+    check::<u64>(&[]);
+    // A number does not become infinite.
+    check::<f32>(&["1e39"]);
+    check::<f64>(&[]);
+    check::<char>(&[]);
+    check::<IpAddr>(&[]);
+    check::<Duration>(&[]);
+    check::<Datetime>(&[]);
+    check::<Date>(&[]);
+    check::<Option<u16>>(&[]);
+    check::<Vec<u8>>(&[]);
+    check::<Vec<Value>>(&[]);
+    check::<BTreeMap<u8, String>>(&[]);
+    check::<BTreeMap<Datetime, String>>(&[]);
+    check::<Value>(&[]);
+    check::<External>(&[]);
+    check::<Internal>(&[]);
+    check::<Adjacent>(&[]);
+    check::<Untagged>(&[]);
+    check::<Strict>(&[]);
+    // A date or time can be read as a string, and so can the text of any variable.
+    check::<String>(&[DATES, TEXTS].concat());
+    // A date or time cannot be read as a table.
+    check::<Table>(DATES);
+    check::<BTreeMap<String, Value>>(DATES);
+    check::<Defaults>(DATES);
     // `toml` drops the items that a tuple has no room for.
-    cases.check::<(u8, u8)>(&["[1, 2, 3]"]);
-    cases.check::<[u8; 1]>(&["[1, 2]", "[1, 2, 3]", "[1, 'a']"]);
+    check::<(u8, u8)>(&["[1, 2, 3]"]);
+    check::<[u8; 1]>(&["[1, 2]", "[1, 2, 3]", "[1, 'a']"]);
     // A variant without data can be an empty table, so `()` can be one too.
-    cases.check::<()>(&["{}"]);
+    check::<()>(&["{}"]);
 }

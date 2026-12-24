@@ -8,7 +8,11 @@ use toml::{
 };
 
 use super::Source;
-use crate::{Error, Origin, reference::Template, tree::Node};
+use crate::{
+    Error, Origin,
+    reference::{InvalidReference, Template},
+    tree::Node,
+};
 
 /// Reads the file at `path`, or returns `None` if it does not exist.
 pub fn read(path: &Path) -> Result<Option<Node<Template>>, Error> {
@@ -24,55 +28,42 @@ pub fn read(path: &Path) -> Result<Option<Node<Template>>, Error> {
 }
 
 fn parse(path: &Path, text: &str) -> Result<Node<Template>, Error> {
+    let characters = text.chars().enumerate();
+    let after_newlines =
+        characters.filter_map(|(index, character)| (character == '\n').then_some(index + 1));
     let file = File {
         path: path.into(),
-        text,
-        lines: iter::once(0)
-            .chain(text.match_indices('\n').map(|(newline, _)| newline + 1))
-            .collect(),
+        characters: text.char_indices().map(|(offset, _)| offset).collect(),
+        lines: iter::once(0).chain(after_newlines).collect(),
     };
-    let table = DeTable::parse(text).map_err(|error| Error::Syntax {
-        origin: file.origin(error.span().map_or(0, |span| span.start)),
-        message: error.message().to_owned(),
+    let table = DeTable::parse(text).map_err(|error| {
+        let offset = error.span().map_or(0, |span| span.start);
+        file.error(offset, error.message())
     })?;
-    file.node(Spanned::new(
-        table.span(),
-        DeValue::Table(table.into_inner()),
-    ))
+    let root = Spanned::new(table.span(), DeValue::Table(table.into_inner()));
+    file.node(root, 0)
 }
 
-struct File<'a> {
+struct File {
     path: Arc<Path>,
-    text: &'a str,
-    /// Where each line starts.
+    /// The byte offset of each character.
+    characters: Vec<usize>,
+    /// The index of the character that each line starts with.
     lines: Vec<usize>,
 }
 
-impl Source<Template> for File<'_> {
+impl Source for File {
     fn origin(&self, offset: usize) -> Origin {
-        let line = self.lines.partition_point(|&start| start <= offset);
-        let column = self.text[self.lines[line - 1]..offset].chars().count() + 1;
+        let index = self.characters.partition_point(|&start| start < offset);
+        let line = self.lines.partition_point(|&start| start <= index);
         Origin::File {
             path: Arc::clone(&self.path),
             line,
-            column,
+            column: index - self.lines[line - 1] + 1,
         }
     }
 
-    fn key(&self, text: &str, origin: &Origin) -> Result<String, Error> {
-        let key = self.text(text, origin)?;
-        key.as_literal()
-            .map(str::to_owned)
-            .ok_or_else(|| Error::Syntax {
-                origin: origin.clone(),
-                message: "a reference works in a value, not in a key".to_owned(),
-            })
-    }
-
-    fn text(&self, text: &str, origin: &Origin) -> Result<Template, Error> {
-        Template::parse(text).map_err(|invalid| Error::Syntax {
-            origin: origin.clone(),
-            message: invalid.to_string(),
-        })
+    fn string(&self, text: &str) -> Result<Template, InvalidReference> {
+        Template::parse(text)
     }
 }

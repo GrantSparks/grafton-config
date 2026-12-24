@@ -1,9 +1,10 @@
 //! Reads a resolved tree into Rust types.
 //!
 //! Values read as they do with `toml` itself, and the tests compare the two. The differences are
-//! deliberate. Errors carry the key and its origin, and never show the value. Environment
-//! variables are converted to the type that is asked for. A tuple needs an array of its own length.
-//! A date or time can be read as a string, but not as a table.
+//! deliberate. Errors carry the key and its origin, and never show the value. Text from a variable
+//! or from the program is converted to the type that is asked for. A tuple needs an array of its own
+//! length. A date or time can be read as a string, but not as a table. A float too large for `f32`
+//! does not become infinite.
 
 use std::{collections::btree_map, fmt, slice};
 
@@ -19,7 +20,7 @@ use toml_datetime::de::{DatetimeDeserializer, is_datetime};
 
 use crate::{
     Error, KeyPath, Origin,
-    layer::environment,
+    layer::text::EXPECTED,
     tree::{Node, Table, Value},
 };
 
@@ -101,15 +102,46 @@ const fn kind<'a>(found: &Unexpected<'a>) -> &'a str {
     }
 }
 
-/// Converts a variable with [`Text`]. Anything else describes itself, except that a date or time
-/// would do so as a table.
+/// Lets a value describe itself.
+fn visit<'de, V: Visitor<'de>>(value: &Value<String>, visitor: V) -> Result<V::Value, Failure> {
+    match value {
+        Value::Boolean(value) => visitor.visit_bool(*value),
+        Value::Integer(value) => match i64::try_from(*value) {
+            Ok(value) => visitor.visit_i64(value),
+            Err(_) => visitor.visit_u64(u64::try_from(*value).map_err(Failure::custom)?),
+        },
+        Value::Float(value) => visitor.visit_f64(*value),
+        Value::Datetime(value) => visitor.visit_map(DatetimeDeserializer::new(*value)),
+        Value::String(text) => visitor.visit_str(text),
+        Value::Array(items) => visitor.visit_seq(Items {
+            items: items.iter(),
+            index: 0,
+        }),
+        Value::Table(entries) => Entries::visit(entries, |entries| visitor.visit_map(entries)),
+    }
+}
+
+/// Whether this would become infinite in an `f32`.
+fn overflows_f32(value: &Value<String>) -> bool {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "this finds out what is lost"
+    )]
+    let is_lost = |value: f64| value.is_finite() && (value as f32).is_infinite();
+    matches!(value, Value::Float(value) if is_lost(*value))
+}
+
+const TOO_LARGE: &str = "a number that does not fit";
+
+/// Converts text with [`Text`]. Anything else describes itself, except that a date or time would do
+/// so as a table.
 macro_rules! typed {
     ($($method:ident)*) => {$(
         fn $method<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Failure> {
-            match self.read() {
-                Value::Variable(text) => Text(text, &self.origin).$method(visitor),
-                Value::Datetime(_) => Err(Failure::mismatch(&visitor, "a date or time")),
-                _ => self.deserialize_any(visitor),
+            match (self.read(), &self.text) {
+                (_, Some(text)) => Text(text).$method(visitor),
+                (Value::Datetime(_), _) => Err(Failure::mismatch(&visitor, "a date or time")),
+                (value, _) => visit(value, visitor),
             }
         }
     )*};
@@ -119,37 +151,38 @@ impl<'de> Deserializer<'de> for &Node<String> {
     type Error = Failure;
 
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Failure> {
-        match self.read() {
-            Value::Boolean(value) => visitor.visit_bool(*value),
-            Value::Integer(value) => match i64::try_from(*value) {
-                Ok(value) => visitor.visit_i64(value),
-                Err(_) => visitor.visit_u64(u64::try_from(*value).map_err(Failure::custom)?),
-            },
-            Value::Float(value) => visitor.visit_f64(*value),
-            Value::Datetime(value) => visitor.visit_map(DatetimeDeserializer::new(*value)),
-            Value::String(text) | Value::Variable(text) => visitor.visit_str(text),
-            Value::Array(items) => visitor.visit_seq(Items {
-                items: items.iter(),
-                index: 0,
-            }),
-            Value::Table(entries) => visitor.visit_map(Entries::new(entries)),
-        }
+        visit(self.read(), visitor)
     }
 
     typed! {
         deserialize_bool deserialize_i8 deserialize_i16 deserialize_i32 deserialize_i64 deserialize_i128
-        deserialize_u8 deserialize_u16 deserialize_u32 deserialize_u64 deserialize_u128
-        deserialize_f32 deserialize_f64 deserialize_seq deserialize_map
+        deserialize_u8 deserialize_u16 deserialize_u32 deserialize_u64 deserialize_u128 deserialize_f64
+    }
+
+    fn deserialize_f32<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Failure> {
+        match (self.read(), &self.text) {
+            (_, Some(text)) => Text(text).deserialize_f32(visitor),
+            (value, None) if overflows_f32(value) => Err(Failure::mismatch(&visitor, TOO_LARGE)),
+            _ => self.deserialize_f64(visitor),
+        }
     }
 
     fn deserialize_str<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Failure> {
+        if let Some(text) = &self.text {
+            self.read_all();
+            return visitor.visit_str(text);
+        }
         match self.read() {
             Value::Datetime(value) => visitor.visit_string(value.to_string()),
-            _ => self.deserialize_any(visitor),
+            value => visit(value, visitor),
         }
     }
 
     fn deserialize_string<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Failure> {
+        self.deserialize_str(visitor)
+    }
+
+    fn deserialize_char<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Failure> {
         self.deserialize_str(visitor)
     }
 
@@ -161,7 +194,7 @@ impl<'de> Deserializer<'de> for &Node<String> {
     fn deserialize_unit<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Failure> {
         match self.read() {
             Value::Table(entries) if entries.is_empty() => visitor.visit_unit(),
-            _ => self.deserialize_any(visitor),
+            value => visit(value, visitor),
         }
     }
 
@@ -173,13 +206,16 @@ impl<'de> Deserializer<'de> for &Node<String> {
         visitor.visit_newtype_struct(self)
     }
 
+    fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Failure> {
+        self.deserialize_map(visitor)
+    }
+
     fn deserialize_tuple<V: Visitor<'de>>(
         self,
         len: usize,
         visitor: V,
     ) -> Result<V::Value, Failure> {
         match self.read() {
-            Value::Variable(text) => Text(text, &self.origin).deserialize_tuple(len, visitor),
             Value::Array(items) if items.len() != len => Err(Failure::mismatch(
                 &visitor,
                 format_args!("an array of length {}", items.len()),
@@ -197,19 +233,26 @@ impl<'de> Deserializer<'de> for &Node<String> {
         self.deserialize_tuple(len, visitor)
     }
 
+    fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Failure> {
+        match (self.read(), self.plain_text()) {
+            (_, Some(_)) => Err(Failure::custom(EXPECTED)),
+            (Value::Datetime(_), _) => Err(Failure::mismatch(&visitor, "a date or time")),
+            (value, _) => visit(value, visitor),
+        }
+    }
+
     fn deserialize_struct<V: Visitor<'de>>(
         self,
         name: &'static str,
-        fields: &'static [&'static str],
+        _: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Failure> {
-        match self.read() {
-            Value::Variable(text) => {
-                Text(text, &self.origin).deserialize_struct(name, fields, visitor)
-            }
-            Value::Datetime(_) if is_datetime(name) => self.deserialize_any(visitor),
-            _ => self.deserialize_map(visitor),
+        if !is_datetime(name) {
+            return self.deserialize_map(visitor);
         }
+        let value = self.read();
+        let text = self.plain_text().and_then(|text| text.parse().ok());
+        visit(text.map(Value::Datetime).as_ref().unwrap_or(value), visitor)
     }
 
     fn deserialize_enum<V: Visitor<'de>>(
@@ -218,19 +261,20 @@ impl<'de> Deserializer<'de> for &Node<String> {
         variants: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Failure> {
-        match self.read() {
-            Value::Variable(text) => {
-                Text(text, &self.origin).deserialize_enum(name, variants, visitor)
+        match (self.read(), &self.text) {
+            (Value::Table(entries), _) if entries.len() == 1 => {
+                Entries::visit(entries, |entries| {
+                    visitor.visit_enum(MapAccessDeserializer::new(entries))
+                })
             }
-            Value::String(variant) => visitor.visit_enum(StrDeserializer::new(variant)),
-            Value::Table(entries) if entries.len() == 1 => {
-                visitor.visit_enum(MapAccessDeserializer::new(Entries::new(entries)))
-            }
-            Value::Table(entries) => Err(Failure::custom(format_args!(
+            (Value::Table(entries), _) => Err(Failure::custom(format_args!(
                 "expected a table with one key, one of `{}`, found {} keys",
                 variants.join("`, `"),
                 entries.len(),
             ))),
+            (_, Some(text)) | (Value::String(text), _) => {
+                Text(text).deserialize_enum(name, variants, visitor)
+            }
             _ => self.deserialize_map(visitor),
         }
     }
@@ -240,27 +284,22 @@ impl<'de> Deserializer<'de> for &Node<String> {
         visitor.visit_unit()
     }
 
-    forward_to_deserialize_any! { char bytes byte_buf unit_struct identifier }
+    forward_to_deserialize_any! { bytes byte_buf unit_struct identifier }
 }
 
-/// Text that takes whatever type is asked for: an environment variable or a table key.
-struct Text<'a>(&'a str, &'a Origin);
+/// Text that takes whatever type is asked for: from a variable or the program, or a table key.
+struct Text<'a>(&'a str);
 
-impl Text<'_> {
-    /// The array or table that is written in this text.
-    fn parse(&self) -> Result<Node<String>, Failure> {
-        environment::parse(self.0, self.1).ok_or_else(|| Failure::custom(environment::EXPECTED))
-    }
-}
-
-/// Reads the text as the kind of value that is asked for. If it is not one, it stays text, and the
-/// type says what it expected.
-macro_rules! converted {
+/// Reads the text as the kind of number that is asked for.
+macro_rules! numbers {
     ($($method:ident => $convert:expr;)*) => {$(
         fn $method<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Failure> {
             let value: Option<Value<String>> = $convert(self.0);
             match value {
-                Some(value) => Node::new(value, self.1.clone()).deserialize_any(visitor),
+                Some(value) => visit(&value, visitor),
+                None if self.0.parse::<f64>().is_ok() => {
+                    Err(Failure::mismatch(&visitor, TOO_LARGE))
+                }
                 None => self.deserialize_any(visitor),
             }
         }
@@ -271,6 +310,11 @@ fn decimal(text: &str) -> Option<Value<String>> {
     Value::integer(text, 10)
 }
 
+fn single(text: &str) -> Option<Value<String>> {
+    Value::float(text).filter(|value| !overflows_f32(value))
+}
+
+/// If the text is not what is asked for, it stays text, and the type says what it expected.
 impl<'de> Deserializer<'de> for Text<'_> {
     type Error = Failure;
 
@@ -278,44 +322,28 @@ impl<'de> Deserializer<'de> for Text<'_> {
         visitor.visit_str(self.0)
     }
 
-    converted! {
-        deserialize_bool => Value::boolean;
+    fn deserialize_bool<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Failure> {
+        match self.0.parse() {
+            Ok(value) => visitor.visit_bool(value),
+            Err(_) => self.deserialize_any(visitor),
+        }
+    }
+
+    numbers! {
         deserialize_i8 => decimal; deserialize_i16 => decimal; deserialize_i32 => decimal;
         deserialize_i64 => decimal; deserialize_i128 => decimal;
         deserialize_u8 => decimal; deserialize_u16 => decimal; deserialize_u32 => decimal;
         deserialize_u64 => decimal; deserialize_u128 => decimal;
-        deserialize_f32 => Value::float; deserialize_f64 => Value::float;
+        deserialize_f32 => single; deserialize_f64 => Value::float;
     }
 
-    fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Failure> {
-        self.parse()?.deserialize_seq(visitor)
-    }
-
-    fn deserialize_tuple<V: Visitor<'de>>(
+    fn deserialize_enum<V: Visitor<'de>>(
         self,
-        len: usize,
+        _: &'static str,
+        _: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Failure> {
-        self.parse()?.deserialize_tuple(len, visitor)
-    }
-
-    fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Failure> {
-        self.parse()?.deserialize_map(visitor)
-    }
-
-    fn deserialize_struct<V: Visitor<'de>>(
-        self,
-        name: &'static str,
-        fields: &'static [&'static str],
-        visitor: V,
-    ) -> Result<V::Value, Failure> {
-        if is_datetime(name) {
-            return match self.0.parse() {
-                Ok(value) => visitor.visit_map(DatetimeDeserializer::new(value)),
-                Err(_) => self.deserialize_any(visitor),
-            };
-        }
-        self.parse()?.deserialize_struct(name, fields, visitor)
+        visitor.visit_enum(StrDeserializer::new(self.0))
     }
 
     fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Failure> {
@@ -330,22 +358,10 @@ impl<'de> Deserializer<'de> for Text<'_> {
         visitor.visit_newtype_struct(self)
     }
 
-    /// The text is the name of a variant, or a table such as `{ size = 9 }` for one with data.
-    fn deserialize_enum<V: Visitor<'de>>(
-        self,
-        name: &'static str,
-        variants: &'static [&'static str],
-        visitor: V,
-    ) -> Result<V::Value, Failure> {
-        match self.parse() {
-            Ok(node) if matches!(node.value, Value::Table(_)) => {
-                node.deserialize_enum(name, variants, visitor)
-            }
-            _ => visitor.visit_enum(StrDeserializer::new(self.0)),
-        }
+    forward_to_deserialize_any! {
+        char str string bytes byte_buf unit unit_struct seq tuple tuple_struct map struct identifier
+        ignored_any
     }
-
-    forward_to_deserialize_any! { char str string bytes byte_buf unit unit_struct tuple_struct identifier ignored_any }
 }
 
 struct Items<'a> {
@@ -367,21 +383,31 @@ impl<'de> SeqAccess<'de> for Items<'_> {
         self.index += 1;
         seed.deserialize(node)
             .map(Some)
-            .map_err(|failure| failure.at(index.to_string(), &node.origin))
+            .map_err(|failure| failure.at(index.to_string(), &node.place.origin))
     }
 }
 
 struct Entries<'a> {
     entries: btree_map::Iter<'a, String, Node<String>>,
-    value: Option<(&'a String, &'a Node<String>)>,
+    /// The entry whose key has been read, but not its value.
+    current: Option<(&'a String, &'a Node<String>)>,
 }
 
 impl<'a> Entries<'a> {
-    fn new(entries: &'a Table<String>) -> Self {
-        Self {
-            entries: entries.iter(),
-            value: None,
-        }
+    /// Passes the entries of `table` to `visit`. If that fails between a key and its value, then
+    /// the key is what is wrong.
+    fn visit<T>(
+        table: &'a Table<String>,
+        visit: impl FnOnce(&mut Self) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
+        let mut entries = Self {
+            entries: table.iter(),
+            current: None,
+        };
+        visit(&mut entries).map_err(|failure| match entries.current {
+            Some((key, node)) => failure.at(key, &node.key_place().origin),
+            None => failure,
+        })
     }
 }
 
@@ -392,21 +418,18 @@ impl<'de> MapAccess<'de> for Entries<'_> {
         &mut self,
         seed: K,
     ) -> Result<Option<K::Value>, Failure> {
-        self.value = self.entries.next();
-        let Some((key, node)) = self.value else {
-            return Ok(None);
-        };
-        seed.deserialize(Text(key, &node.origin))
-            .map(Some)
-            .map_err(|failure| failure.at(key, &node.origin))
+        self.current = self.entries.next();
+        self.current
+            .map(|(key, _)| seed.deserialize(Text(key)))
+            .transpose()
     }
 
     fn next_value_seed<T: DeserializeSeed<'de>>(&mut self, seed: T) -> Result<T::Value, Failure> {
         let (key, node) = self
-            .value
+            .current
             .take()
             .ok_or_else(|| Failure::custom("a value was read before its key"))?;
         seed.deserialize(node)
-            .map_err(|failure| failure.at(key, &node.origin))
+            .map_err(|failure| failure.at(key, &node.place.origin))
     }
 }

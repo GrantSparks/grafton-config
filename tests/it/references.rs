@@ -116,15 +116,25 @@ fn references_reach_through_references() {
 
 #[test]
 fn references_reach_into_variables() {
-    let files = files(&[("default.toml", "first = '${hosts.0}'")]);
-    let config = files
+    let load = |hosts: &str| {
+        files(&[(
+            "default.toml",
+            "first = '${hosts.0}'\nall = 'all of ${hosts}'",
+        )])
         .loader()
         .env_prefix("APP")
-        .env([("APP_HOSTS", "['a', 'b']")])
+        .env([("APP_HOSTS", hosts)])
         .load()
-        .unwrap();
-    assert_eq!(config.extract_at::<String>("first").unwrap(), "a");
-    assert_eq!(config.extract_at::<String>("hosts.1").unwrap(), "b");
+    };
+    let config = load("['a', 'b']").unwrap();
+    let text = |key| config.extract_at::<String>(key).unwrap();
+    assert_eq!(text("first"), "a");
+    assert_eq!(text("hosts.1"), "b");
+    assert_eq!(text("all"), "all of ['a', 'b']");
+    assert_eq!(
+        load("a, b").unwrap_err().to_string(),
+        r#"environment variable APP_HOSTS: `hosts`: expected a TOML array such as ["a", "b"] or table such as { a = 1 }"#
+    );
 }
 
 #[test]

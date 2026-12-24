@@ -5,7 +5,8 @@ use std::fmt;
 /// The location of a value: table keys and array indexes, outermost first.
 ///
 /// A key made of letters, digits, `-` and `_` is written bare. Any other key is quoted, as in
-/// `clients."example.com".id`.
+/// `clients."example.com".id`. There are no escapes, so a key that has both kinds of quotes in it
+/// cannot be written.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct KeyPath(Vec<String>);
 
@@ -20,6 +21,11 @@ impl KeyPath {
         let mut segments = self.0.clone();
         segments.push(segment.into());
         Self(segments)
+    }
+
+    /// The path without `rest`, which is its end.
+    pub(crate) fn without(&self, rest: &[String]) -> Self {
+        Self(self.0[..self.0.len() - rest.len()].to_vec())
     }
 
     /// Reads a whole path.

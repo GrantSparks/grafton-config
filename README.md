@@ -50,22 +50,35 @@ Each layer overrides the ones before it. Tables combine key by key. Everything e
 4. Environment variables apply when `Loader::env_prefix` or `Loader::env_var` lets them in.
 5. Values that the program passes to `Loader::set`, such as command-line flags, come last.
 
-The run mode is `Loader::run_mode`, or else the `RUN_MODE` variable, or else the `run_mode` key in
-`default.toml`. The active mode is always at the key `run_mode`, so a root struct with
-`#[serde(deny_unknown_fields)]` needs a field for it.
+### The run mode
+
+The run mode is the value of the key `run_mode`. `default.toml` can set it, the variable `RUN_MODE`
+overrides that, and `Loader::run_mode` overrides both. Loading fails if the mode is blank or has no
+file. A root struct with `#[serde(deny_unknown_fields)]` needs a field for it.
+
+Every program reads `RUN_MODE`. To read another variable instead, tie that one to the key:
+`.env_var("APP_MODE", "run_mode")`.
 
 ## Environment variables
 
-With the prefix `APP`, `APP_SERVER__PORT=8080` sets `server.port`, and `APP_HOSTS__0=a` sets the
-first item of `hosts`. Keys are in lower case.
+With the prefix `APP`, `APP_SERVER__PORT=8080` sets `server.port`. `APP_HOSTS__0=a` replaces the
+first item of `hosts`, if a file has a list there. Keys are in lower case.
 
-- The text takes the type of the value it replaces. If it replaces nothing, it takes the type of
-  its field, so a password of `12345` stays text.
-- An array or a table is written as TOML: `APP_HOSTS='["a", "b"]'`. A table combines with the one
-  it overrides.
+The type of the field decides how the text is read:
+
+| Type | Text |
+| --- | --- |
+| String | Any text, exactly as it is. A password of `12345` stays text |
+| Number | `8080`, `-1` or `0.5`, but not `1_000` or `0x10` |
+| Boolean | `true` or `false` |
+| Array or table | TOML, such as `["a", "b"]` or `{ port = 1 }`. A table combines with the one it overrides |
+| Enum | The name of a variant, or a table such as `{ size = 9 }` for one with data |
+
+- Commas do not separate items. A field that has to accept `a,b` can split it in its own
+  `deserialize_with` function, where `deserialize_string` gives the exact text.
+- A blank variable is an empty text, so for a number it is an error. The documentation of
+  `Loader::env` shows how to treat blank variables as unset.
 - `${` has no meaning in a variable.
-- A blank variable is an empty value. The documentation of `Loader::env` shows how to count blank
-  as unset.
 - Two variables that set the same value are an error, because the environment has no order.
 
 ## Other names, and flags
@@ -75,17 +88,21 @@ name, and `Loader::set` takes a value from the program itself:
 
 ```rust
 # use grafton_config::Loader;
-let config = Loader::new("examples/config")
+# struct Flags { db_port: Option<u16> }
+# let flags = Flags { db_port: Some(6432) };
+let mut loader = Loader::new("examples/config")
     .env([("DB_HOST", "10.0.0.5")])
-    .env_var("DB_HOST", "server.host")
-    .set("server.port", "6432", "flag --db-port")
-    .load()?;
-let url: String = config.extract_at("server.url")?;
+    .env_var("DB_HOST", "server.host");
+if let Some(port) = flags.db_port {
+    loader = loader.set("server.port", port.to_string(), "flag --db-port");
+}
+let url: String = loader.load()?.extract_at("server.url")?;
 assert_eq!(url, "postgresql://10.0.0.5:6432/mydb");
 # Ok::<(), grafton_config::Error>(())
 ```
 
-When several variables are for one key, the first that is set counts.
+Declare such a flag without a default, here as an `Option`. A default would count as typed, and
+override every file. It belongs in `default.toml`.
 
 ## References
 
@@ -98,6 +115,9 @@ A reference that is undefined, malformed or circular is an error, and so is one 
 reference to a table needs everything in that table, so a value inside the table cannot refer back
 through it.
 
+Overrides replace a reference like any other value. With `client = "${defaults}"`, a later
+`[client]` table does not combine with `defaults`, and a variable cannot set `client.name`.
+
 ## Mistakes
 
 An error about a value names its key, and its file position, variable or flag. The value itself is
@@ -106,8 +126,18 @@ never shown, but a type can do that in its own error, as `url::Url` does.
 `Config::deny_unused` fails if a layer sets a key that nothing reads, which catches misspelled names.
 Call it after the last `extract`.
 
-Avoid `#[serde(flatten)]`. Serde then hides which key is wrong, and `deny_unused` sees every key as
-used. Extract each struct on its own instead.
+## Types that hide what they want
+
+Serde reads a type with `#[serde(flatten)]`, `#[serde(tag = "...")]` or `#[serde(untagged)]` in one
+piece, and only then looks at its fields. Inside such a type, and inside a `toml::Value`:
+
+- An error names the whole value, not the key.
+- `deny_unused` counts every key as read.
+- The text of a variable becomes the kind of value that it replaces in a file. If it replaces
+  nothing, it stays text unless it is written as an array or a table. So give each number and
+  boolean in such a type a value in `default.toml`.
+
+Instead of `flatten`, extract each struct on its own.
 
 ## Background
 

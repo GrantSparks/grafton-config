@@ -1,65 +1,55 @@
-//! Finds the environment variables that set values, and reads TOML inside them.
+//! Finds the environment variables that set values.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 
-use toml::de::DeValue;
-
-use super::Source;
-use crate::{Error, KeyPath, Origin, tree::Node};
+use super::text::Override;
+use crate::{Error, KeyPath, Origin};
 
 /// A snapshot of environment variables.
 pub type Variables = Vec<(OsString, OsString)>;
 
-/// A variable that sets the value at `key`.
-pub struct Variable {
-    pub key: KeyPath,
-    pub text: String,
-    pub origin: Origin,
-}
-
-impl Variable {
-    fn new(name: &OsStr, value: &OsStr, key: impl FnOnce(&str) -> KeyPath) -> Result<Self, Error> {
-        let origin = Origin::Variable(name.to_string_lossy().into());
-        match (name.to_str(), value.to_str()) {
-            (Some(name), Some(text)) => Ok(Self {
-                key: key(name),
-                text: text.to_owned(),
-                origin,
-            }),
-            _ => Err(Error::Syntax {
-                origin,
-                message: "is not valid UTF-8".to_owned(),
-            }),
-        }
-    }
-}
-
-/// Finds the variables that are in `names`, and then every other one that starts with `prefix`.
+/// Finds the variables that are in `names`, and every other one that starts with `prefix`.
+///
+/// A variable for a table comes before the ones for keys inside it.
 pub fn read(
     names: &[(String, KeyPath)],
     prefix: Option<&str>,
     variables: &Variables,
-) -> Result<Vec<Variable>, Error> {
+) -> Result<Vec<Override>, Error> {
     let mut found = named(names, variables)?;
     if let Some(prefix) = prefix {
-        let others = variables
-            .iter()
-            .filter(|(name, _)| names.iter().all(|(named, _)| name != named.as_str()));
+        let others = variables.iter().filter(|(other, _)| {
+            let mut names = names.iter();
+            names.all(|(name, _)| !same(name.as_bytes(), other.as_encoded_bytes()))
+        });
         found.extend(prefixed(prefix, others)?);
     }
+    found.sort_by(|one, other| one.key.cmp(&other.key));
+    deny_rivals(&found)?;
     Ok(found)
+}
+
+/// Whether these are names of the same variable. Windows ignores their case.
+fn same(one: &[u8], other: &[u8]) -> bool {
+    if cfg!(windows) {
+        one.eq_ignore_ascii_case(other)
+    } else {
+        one == other
+    }
 }
 
 /// Finds the variables with exactly these names. When several are for one key, the first that is
 /// set counts.
-fn named(names: &[(String, KeyPath)], variables: &Variables) -> Result<Vec<Variable>, Error> {
-    let mut found: Vec<Variable> = Vec::new();
+fn named(names: &[(String, KeyPath)], variables: &Variables) -> Result<Vec<Override>, Error> {
+    let mut found: Vec<Override> = Vec::new();
     for (name, key) in names {
-        let set = variables.iter().find(|(other, _)| other == name.as_str());
-        if let Some((name, value)) = set
+        let mut variables = variables.iter();
+        let set = variables.find(|(other, _)| same(name.as_bytes(), other.as_encoded_bytes()));
+        if let Some((_, text)) = set
             && found.iter().all(|earlier| earlier.key != *key)
         {
-            found.push(Variable::new(name, value, |_| key.clone())?);
+            let origin = Origin::Variable(name.as_str().into());
+            found.push(Override::new(key.clone(), text, origin)?);
         }
     }
     Ok(found)
@@ -70,52 +60,50 @@ fn named(names: &[(String, KeyPath)], variables: &Variables) -> Result<Vec<Varia
 fn prefixed<'v>(
     prefix: &str,
     variables: impl Iterator<Item = &'v (OsString, OsString)>,
-) -> Result<Vec<Variable>, Error> {
-    let prefix = format!("{}_", prefix.trim_end_matches('_'));
+) -> Result<Vec<Override>, Error> {
+    let separator = if prefix.ends_with('_') { "" } else { "_" };
+    let prefix = [prefix, separator].concat();
     let mut ours: Vec<_> = variables
-        .filter(|(name, _)| name.as_encoded_bytes().starts_with(prefix.as_bytes()))
+        .filter(|(name, _)| {
+            let start = name.as_encoded_bytes().get(..prefix.len());
+            start.is_some_and(|start| same(start, prefix.as_bytes()))
+        })
         .collect();
     // When two variables conflict, the error is then always about the same one.
     ours.sort();
     ours.into_iter()
-        .map(|(name, value)| {
-            let variable = Variable::new(name, value, |name| {
-                let keys = name[prefix.len()..].split("__");
-                keys.map(str::to_ascii_lowercase).collect()
-            })?;
-            if variable.key.segments().iter().any(String::is_empty) {
-                return Err(Error::Syntax {
-                    origin: variable.origin,
-                    message: "has an empty key; separate keys with exactly two underscores"
-                        .to_owned(),
-                });
+        .map(|(name, text)| {
+            let origin = Origin::Variable(name.to_string_lossy().into());
+            let invalid = |message: &str| Error::Syntax {
+                origin: origin.clone(),
+                message: message.to_owned(),
+            };
+            let name = name.to_str();
+            let name = name.ok_or_else(|| invalid("the name is not valid UTF-8"))?;
+            let keys = name[prefix.len()..].split("__");
+            let key: KeyPath = keys.map(str::to_lowercase).collect();
+            if key.segments().iter().any(String::is_empty) {
+                return Err(invalid(
+                    "the name has an empty key; separate keys with exactly two underscores",
+                ));
             }
-            Ok(variable)
+            Override::new(key, text, origin)
         })
         .collect()
 }
 
-/// What a variable needs when a list or a table is wanted.
-pub const EXPECTED: &str = r#"expected a TOML array such as ["a", "b"] or table such as { a = 1 }"#;
-
-/// Reads the text of a variable as a TOML value. Strings inside it are taken as they are.
-pub fn parse<S: From<String>>(text: &str, origin: &Origin) -> Option<Node<S>> {
-    Inline(origin).node(DeValue::parse(text).ok()?).ok()
-}
-
-/// TOML inside a variable.
-struct Inline<'a>(&'a Origin);
-
-impl<S: From<String>> Source<S> for Inline<'_> {
-    fn origin(&self, _: usize) -> Origin {
-        self.0.clone()
+/// Variables have no order, so it is an error if two of them set the same value.
+fn deny_rivals(overrides: &[Override]) -> Result<(), Error> {
+    for (index, outer) in overrides.iter().enumerate() {
+        for inner in &overrides[index + 1..] {
+            let Some(path) = inner.key.segments().strip_prefix(outer.key.segments()) else {
+                break;
+            };
+            if outer.node.find(path).is_some() {
+                let rival = &outer.node.place.origin;
+                return Err(inner.error(format!("is also set by {rival}")));
+            }
+        }
     }
-
-    fn key(&self, text: &str, _: &Origin) -> Result<String, Error> {
-        Ok(text.to_owned())
-    }
-
-    fn text(&self, text: &str, _: &Origin) -> Result<S, Error> {
-        Ok(text.to_owned().into())
-    }
+    Ok(())
 }

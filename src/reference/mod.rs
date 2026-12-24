@@ -4,4 +4,4 @@ mod resolve;
 mod template;
 
 pub use resolve::resolve;
-pub use template::Template;
+pub use template::{InvalidReference, Template};

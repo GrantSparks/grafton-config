@@ -5,12 +5,15 @@ use std::{collections::BTreeMap, net::IpAddr, time::Duration};
 use grafton_config::{Config, Error, Loader};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::{Deserialize, Deserializer, de::Error as _};
-use toml::value::{Date, Datetime};
+use toml::{
+    Value,
+    value::{Date, Datetime},
+};
 
 use crate::support::{extract, files, message};
 
 #[test]
-fn each_value_is_read_once_and_nothing_is_serialized() {
+fn conversions_run_once_and_nothing_is_serialized() {
     fn seconds<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
         let text = String::deserialize(deserializer)?;
         let seconds = text.strip_suffix('s').and_then(|text| text.parse().ok());
@@ -113,6 +116,10 @@ fn mismatches_name_the_position_and_key() {
             "2:8: `server.port`: expected u16, found an integer that does not fit",
         ),
         (
+            "server = { port = '${x}' }\nx = 'hunter2'",
+            "2:5: `server.port`: expected u16, found a string",
+        ),
+        (
             "[server]\nport = 80.6",
             "2:8: `server.port`: expected u16, found a float",
         ),
@@ -201,6 +208,38 @@ fn a_variant_needs_one_key_and_a_tuple_its_own_length() {
 }
 
 #[test]
+fn a_float_never_becomes_infinite() {
+    for (number, fits) in [("3e38", true), ("inf", true), ("1e39", false)] {
+        let files = files(&[("default.toml", &format!("a = {number}"))]);
+        let config = files.loader().set("b", number, "flag -b").load().unwrap();
+        for key in ["a", "b"] {
+            let float = config.extract_at::<f32>(key);
+            assert_eq!(float.is_ok(), fits, "{number} at {key}");
+            if let Err(error) = float {
+                let error = error.to_string();
+                assert!(error.ends_with("expected f32, found a number that does not fit"));
+            }
+            config.extract_at::<f64>(key).unwrap();
+        }
+    }
+}
+
+#[test]
+fn two_names_for_one_field_are_reported_at_the_second() {
+    #[derive(Debug, Deserialize)]
+    struct App {
+        #[serde(alias = "old")]
+        #[allow(dead_code)]
+        new: u8,
+    }
+    let files = files(&[("default.toml", "new = 1"), ("local.toml", "\nold = 2")]);
+    assert_eq!(
+        message(files.loader().load().unwrap().extract::<App>()),
+        "local.toml:2:7: `old`: duplicate field `new`"
+    );
+}
+
+#[test]
 fn unused_keys_are_reported() {
     #[derive(Deserialize)]
     struct App {
@@ -262,6 +301,87 @@ fn unused_keys_are_reported() {
 }
 
 #[test]
+fn unused_keys_are_found_behind_references() {
+    const COPIES: &str = "a = '${t}'\nb = '${t}'\n[t]\nx = 1\ny = 2";
+    for (default, local, read, expected) in [
+        (COPIES, "", vec!["a", "b"], ""),
+        // Together they read all of the table.
+        (COPIES, "", vec!["a.x", "b.y"], ""),
+        (COPIES, "", vec!["a.x", "b.x"], "default.toml:5:5: `t.y`"),
+        (COPIES, "a = 1", vec!["a", "b.x"], ""),
+        // What only an unread key refers to is not the mistake.
+        (COPIES, "", vec!["a"], "default.toml:2:5: `b`"),
+        (
+            "[t]\nx = 1\n[z]\nc = '${t}'",
+            "",
+            vec![],
+            "default.toml:3:1: `z`",
+        ),
+        (
+            "host = 'h'\nurl = '${host}'\nzone = '${url}'",
+            "",
+            vec!["host", "url"],
+            "default.toml:3:8: `zone`",
+        ),
+        (
+            "port = 1",
+            "prot = '${port}'",
+            vec!["port"],
+            "local.toml:1:8: `prot`",
+        ),
+        ("a = '${b.x}'\nb = '${t}'\n[t]\nx = 1", "", vec!["a"], ""),
+        // Of several mistakes, the first is reported.
+        ("a = 1\nb = 2", "", vec![], "default.toml:1:5: `a`"),
+        (
+            "a = 1\nb = '${a}'\nc = '${a}'",
+            "",
+            vec![],
+            "default.toml:2:5: `b`",
+        ),
+    ] {
+        let files = files(&[("default.toml", default), ("local.toml", local)]);
+        let config = files.loader().load().unwrap();
+        for key in read {
+            config.extract_at::<Value>(key).unwrap();
+        }
+        match expected {
+            "" => config.deny_unused().unwrap(),
+            expected => assert_eq!(
+                message(config.deny_unused()),
+                format!("{expected} is set, but nothing reads it")
+            ),
+        }
+    }
+}
+
+#[test]
+fn unused_keys_are_found_inside_variables() {
+    let unused = |keys: &[&str]| {
+        let config = files(&[("default.toml", "")])
+            .loader()
+            .env_prefix("APP")
+            .env([("APP_SERVER", "{ port = 1, prot = 2 }")])
+            .load()
+            .unwrap();
+        for key in keys {
+            config.extract_at::<String>(key).ok();
+        }
+        config.deny_unused().map_err(|error| error.to_string())
+    };
+    let message = |key| {
+        Err(format!(
+            "environment variable APP_SERVER: `{key}` is set, but nothing reads it"
+        ))
+    };
+    assert_eq!(unused(&[]), message("server"));
+    // A key that is not there has not been read.
+    assert_eq!(unused(&["server.host"]), message("server"));
+    assert_eq!(unused(&["server.port"]), message("server.prot"));
+    // The whole text has been read.
+    assert_eq!(unused(&["server"]), Ok(()));
+}
+
+#[test]
 fn parts_can_be_read_separately() {
     let config = files(&[("default.toml", "[server]\nport = 1\n[other]\nname = 'n'")])
         .loader()
@@ -285,23 +405,49 @@ fn parts_can_be_read_separately() {
         config.extract_at::<String>("other."),
         Err(Error::InvalidKey { .. })
     ));
+    let files = files(&[("default.toml", "")]);
+    let config = files.loader().set("hosts", "a,b", "flag --hosts").load();
+    assert_eq!(
+        config
+            .unwrap()
+            .extract_at::<String>("hosts.0")
+            .unwrap_err()
+            .to_string(),
+        r#"flag --hosts: `hosts`: expected a TOML array such as ["a", "b"] or table such as { a = 1 }"#
+    );
 }
 
 #[test]
 fn debug_output_has_no_values() {
-    let loader = files(&[("default.toml", "[db]\npassword = 'hunter2'")])
+    let files = files(&[(
+        "default.toml",
+        "[db]\npassword = 'hunter2'\ncopy = '${db.password}'",
+    )]);
+    let loader = files
         .loader()
-        .env([("APP_TOKEN", "hunter2")]);
-    let text = format!("{:?}", loader.env_prefix("APP"));
-    assert!(text.contains("APP") && !text.contains("hunter2"), "{text}");
-    let files = files(&[("default.toml", "[db]\npassword = 'hunter2'")]);
-    let text = format!("{:?}", files.loader().load().unwrap());
-    assert!(
-        text.contains("db.password")
-            && text.contains("default.toml:2:12")
-            && !text.contains("hunter2"),
-        "{text}"
-    );
+        .env_prefix("APP")
+        .env_var("PASS", "pass")
+        .env([("APP_TOKEN", "hunter2"), ("PASS", "hunter2")])
+        .set("pin", "hunter2", "flag --pin");
+    let config = loader.load().unwrap();
+    for (text, shown) in [
+        (format!("{loader:?}"), vec!["\"APP\"", "\"PASS\""]),
+        (
+            format!("{config:?}"),
+            vec![
+                "default.toml:2:12",
+                "\"db.copy\"",
+                "default.toml:3:8",
+                "\"token\": \"environment variable APP_TOKEN\"",
+                "\"pin\": \"flag --pin\"",
+            ],
+        ),
+    ] {
+        assert!(!text.contains("hunter2"), "{text}");
+        for part in shown {
+            assert!(text.contains(part), "{part} is not in {text}");
+        }
+    }
 }
 
 #[test]

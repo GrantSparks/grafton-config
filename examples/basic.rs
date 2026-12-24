@@ -1,5 +1,7 @@
 //! Run with `cargo run --example basic`, then again with `RUN_MODE=prod` or `APP_SERVER__PORT=1`.
 
+use std::process::ExitCode;
+
 use grafton_config::{Error, Loader};
 use serde::Deserialize;
 
@@ -15,13 +17,22 @@ struct Server {
     url: String,
 }
 
-fn main() -> Result<(), Error> {
+fn load() -> Result<App, Error> {
     let config = Loader::new("examples/config").env_prefix("APP").load()?;
-    let app: App = config.extract()?;
+    let app = config.extract()?;
     config.deny_unused()?;
-    println!(
-        "{}:{} at {}",
-        app.server.host, app.server.port, app.server.url
-    );
-    Ok(())
+    Ok(app)
+}
+
+fn main() -> ExitCode {
+    match load() {
+        Ok(App { server }) => {
+            println!("{}:{} at {}", server.host, server.port, server.url);
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
 }

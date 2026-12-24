@@ -2,29 +2,44 @@
 
 pub mod environment;
 pub mod file;
+pub mod text;
+
+use std::borrow::Cow;
 
 use toml::{Spanned, de::DeValue};
 
 use crate::{
     Error, Origin,
+    reference::{InvalidReference, Template},
     tree::{Node, Value},
 };
 
-/// Text that TOML is parsed from. `S` is how strings are held.
-trait Source<S> {
-    /// The origin of the value that starts at byte `offset`.
+/// How many tables and arrays can be inside each other. The limits of `toml` allow thousands, and
+/// each one takes some of the stack.
+const MAX_DEPTH: usize = 100;
+
+/// Text that TOML is parsed from.
+trait Source {
+    /// The origin of what is at byte `offset`.
     fn origin(&self, offset: usize) -> Origin;
 
-    fn key(&self, text: &str, origin: &Origin) -> Result<String, Error>;
+    /// What the text of a string stands for.
+    fn string(&self, text: &str) -> Result<Template, InvalidReference>;
 
-    fn text(&self, text: &str, origin: &Origin) -> Result<S, Error>;
+    fn error(&self, offset: usize, message: impl Into<String>) -> Error {
+        Error::Syntax {
+            origin: self.origin(offset),
+            message: message.into(),
+        }
+    }
 
-    fn node(&self, value: Spanned<DeValue<'_>>) -> Result<Node<S>, Error> {
-        let origin = self.origin(value.span().start);
-        let out_of_range = || Error::Syntax {
-            origin: origin.clone(),
-            message: "number is out of range".to_owned(),
-        };
+    /// Reads a value that is inside `depth` tables and arrays.
+    fn node(&self, value: Spanned<DeValue<'_>>, depth: usize) -> Result<Node<Template>, Error> {
+        let offset = value.span().start;
+        if depth > MAX_DEPTH {
+            return Err(self.error(offset, "too many tables and arrays inside each other"));
+        }
+        let out_of_range = || self.error(offset, "number is out of range");
         let value = match value.into_inner() {
             DeValue::Boolean(value) => Value::Boolean(value),
             DeValue::Integer(value) => {
@@ -32,23 +47,29 @@ trait Source<S> {
             }
             DeValue::Float(value) => Value::float(value.as_str()).ok_or_else(out_of_range)?,
             DeValue::Datetime(value) => Value::Datetime(value),
-            DeValue::String(value) => Value::String(self.text(&value, &origin)?),
-            DeValue::Array(items) => Value::Array(
-                items
+            DeValue::String(value) => {
+                let template = self.string(&value);
+                Value::String(template.map_err(|invalid| self.error(offset, invalid.to_string()))?)
+            }
+            DeValue::Array(items) => {
+                let items = items.into_iter().map(|item| self.node(item, depth + 1));
+                Value::Array(items.collect::<Result<_, _>>()?)
+            }
+            DeValue::Table(entries) => {
+                let entries = entries
                     .into_iter()
-                    .map(|item| self.node(item))
-                    .collect::<Result<_, _>>()?,
-            ),
-            DeValue::Table(entries) => Value::Table(
-                entries
-                    .into_iter()
-                    .map(|(key, item)| {
-                        let origin = self.origin(key.span().start);
-                        Ok((self.key(key.get_ref(), &origin)?, self.node(item)?))
-                    })
-                    .collect::<Result<_, Error>>()?,
-            ),
+                    .map(|(key, item)| Ok((self.key(&key)?, self.node(item, depth + 1)?)));
+                Value::Table(entries.collect::<Result<_, Error>>()?)
+            }
         };
-        Ok(Node::new(value, origin))
+        Ok(Node::new(value, self.origin(offset)))
+    }
+
+    fn key(&self, key: &Spanned<Cow<'_, str>>) -> Result<String, Error> {
+        let offset = key.span().start;
+        let template = self.string(key.get_ref());
+        let template = template.map_err(|invalid| self.error(offset, invalid.to_string()))?;
+        let literal = template.as_literal().map(str::to_owned);
+        literal.ok_or_else(|| self.error(offset, "a reference works in a value, not in a key"))
     }
 }

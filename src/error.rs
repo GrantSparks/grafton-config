@@ -39,16 +39,28 @@ pub enum Error {
         /// What selected it.
         origin: Origin,
     },
-    /// A layer other than `default.toml` sets `run_mode`.
-    #[error("{origin}: `run_mode` can only be set in default.toml or by RUN_MODE")]
+    /// `local.toml` or the file of a run mode sets `run_mode`.
+    #[error(
+        "{origin}: `run_mode` belongs in default.toml, because it decides which files are read"
+    )]
     MisplacedRunMode {
         /// Where it is set.
         origin: Origin,
     },
-    /// A file, an environment variable or a value from the program is malformed or misplaced.
+    /// A file or the name of an environment variable is malformed.
     #[error("{origin}: {message}")]
     Syntax {
         /// The position of the problem.
+        origin: Origin,
+        /// What is wrong.
+        message: String,
+    },
+    /// A value from an environment variable or the program cannot be set.
+    #[error("{origin}: `{key}` {message}")]
+    InvalidOverride {
+        /// The value.
+        key: KeyPath,
+        /// What sets it.
         origin: Origin,
         /// What is wrong.
         message: String,

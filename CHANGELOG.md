@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.3.0] - 2026-12-23
+## [0.3.0] - 2026-12-24
 
 A rewrite. It merges every layer first, then resolves references, and fills in Rust types last.
 Version 0.2 filled in the types first, so a reference could only reach a key that the type had, and
@@ -31,13 +31,15 @@ Rust 1.88 or later is required.
 - Values from the program as the last layer, such as command-line flags, with `Loader::set`.
 - `Config::extract_at`, so that each part of a program can read its own struct.
 - `Config::deny_unused`, which finds misspelled keys and variables.
-- `run_mode` in `default.toml` selects a mode when nothing else does.
+- `run_mode` in `default.toml` selects a mode when nothing else does, and another variable than
+  `RUN_MODE` can be tied to it.
 - `"${key}"` alone keeps the type of its target, including tables and arrays.
 - References to keys with a dot in them, such as `${clients.'example.com'.id}`.
 
 ### Changed
 
-- Errors give the file, line, column and key, or the variable, and never show a value.
+- Errors give the key, and the file, line and column, variable or flag that it came from. They
+  never show the value.
 - A missing `default.toml` is an error, and so is a selected mode without a file.
 
 ### Fixed
