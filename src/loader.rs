@@ -52,14 +52,14 @@ impl Loader {
 
     /// Selects a run mode, over any variable and `default.toml`.
     ///
-    /// The name of a mode has only letters, digits, `-` and `_`, and is not `default` or `local`.
+    /// A run mode has only ASCII letters, digits, `-` and `_`, and is not `default` or `local`.
     pub fn run_mode(self, mode: impl Into<OsString>) -> Self {
         self.set(RUN_MODE_KEY, mode, "Loader::run_mode")
     }
 
     /// Lets environment variables override values. With the prefix `APP`, the variable
     /// `APP_SERVER__PORT` sets `server.port`. Keys are in lower case. A prefix that already ends in
-    /// an underscore gets no other one.
+    /// an underscore gets no other one. Calling this again replaces the prefix.
     ///
     /// The type of the field decides how the text is read, as
     /// [described here](crate#environment-variables). References in it are not resolved.
@@ -108,7 +108,7 @@ impl Loader {
     }
 
     /// Uses these variables in place of the process environment, which keeps tests independent of
-    /// the machine they run on.
+    /// the machine they run on. Calling this again replaces all of them.
     ///
     /// A blank variable is an empty text. Leave blank ones out here if they should count as unset:
     ///
@@ -137,7 +137,7 @@ impl Loader {
     /// Returns an error if a required file is missing, a layer is malformed, or a reference cannot
     /// be resolved.
     pub fn load(&self) -> Result<Config, Error> {
-        let overrides = self.overrides()?;
+        let mut overrides = self.overrides()?;
 
         let path = self.path("default");
         let mut tree = file::read(&path)?.ok_or(Error::MissingDefault { path })?;
@@ -161,6 +161,10 @@ impl Loader {
                 });
             }
             tree.merge(layer, &mut dropped);
+        }
+        // They all look at the files, so none of them sees what another one sets.
+        for over in &mut overrides {
+            over.imitate(&tree);
         }
         for over in &overrides {
             tree.apply(over, &mut dropped)?;

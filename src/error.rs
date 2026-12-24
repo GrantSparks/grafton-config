@@ -34,7 +34,9 @@ pub enum Error {
         path: PathBuf,
     },
     /// The run mode cannot name a file.
-    #[error("{origin}: a run mode is letters, digits, `-` and `_`, and not `default` or `local`")]
+    #[error(
+        "{origin}: a run mode has only ASCII letters, digits, `-` and `_`, and is not `default` or `local`"
+    )]
     InvalidRunMode {
         /// What selected it.
         origin: Origin,

@@ -4,7 +4,7 @@ use std::fmt;
 
 /// The location of a value: table keys and array indexes, outermost first.
 ///
-/// A key made of letters, digits, `-` and `_` is written bare. Any other key is quoted, as in
+/// A key made of ASCII letters, digits, `-` and `_` is written bare. Any other key is quoted, as in
 /// `clients."example.com".id`. There are no escapes, so a key that has both kinds of quotes in it
 /// cannot be written.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]

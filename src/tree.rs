@@ -1,7 +1,7 @@
 //! The untyped configuration tree. Every value remembers where it was written.
 
 use std::{
-    collections::{BTreeMap, btree_map::Entry},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     fmt,
     path::Path,
     sync::{
@@ -68,8 +68,8 @@ impl Place {
 #[derive(Clone)]
 pub struct Node<S> {
     pub value: Value<S>,
-    /// What a variable or the program gave. A type that knows what it wants converts this text.
-    /// References, and types that take anything, see `value`.
+    /// What a variable or the program gave. A type that knows what it wants converts this text, and
+    /// a longer text that refers to this value contains it. Types that take anything see `value`.
     pub text: Option<String>,
     /// Where the value is written. For a copy that is the original, because a wrong value has to be
     /// corrected there.
@@ -107,10 +107,13 @@ impl<S> Value<S> {
     }
 
     /// Reads `text` as the kind of value that this is.
-    fn parse_like(&self, text: &str) -> Option<Self> {
+    pub fn parse_like(&self, text: &str) -> Option<Self> {
         match self {
             Self::Boolean(_) => text.parse().ok().map(Self::Boolean),
-            Self::Integer(_) => Self::integer(text, 10).or_else(|| Self::float(text)),
+            Self::Integer(_) => Self::integer(text, 10).or_else(|| {
+                // Over an integer, `infinity` is a word.
+                Self::float(text).filter(|value| matches!(value, Self::Float(f) if f.is_finite()))
+            }),
             Self::Float(_) => Self::float(text),
             Self::Datetime(_) => text.parse().ok().map(Self::Datetime),
             Self::String(_) | Self::Array(_) | Self::Table(_) => None,
@@ -192,23 +195,30 @@ impl<S> Node<S> {
         }
     }
 
+    /// Follows `path` as far as it leads. Returns the value there and what is left of the path.
+    fn walk<'p>(&self, path: &'p [String], pass: impl Fn(&Self)) -> (&Self, &'p [String]) {
+        let (mut node, mut rest) = (self, path);
+        while let Some((segment, tail)) = rest.split_first()
+            && let Some(child) = node.child(segment)
+        {
+            pass(node);
+            (node, rest) = (child, tail);
+        }
+        (node, rest)
+    }
+
     /// The value at `path` inside this one.
     pub fn find(&self, path: &[String]) -> Option<&Self> {
-        path.iter()
-            .try_fold(self, |node, segment| node.child(segment))
+        let (node, rest) = self.walk(path, |_| {});
+        rest.is_empty().then_some(node)
     }
 
     /// Follows `path` as far as it leads. Returns the value there and what is left of the path.
     /// Every value that it goes through counts as read.
     pub fn follow<'p>(&self, path: &'p [String]) -> (&Self, &'p [String]) {
-        let (mut node, mut rest) = (self, path);
-        while let Some((segment, tail)) = rest.split_first()
-            && let Some(child) = node.child(segment)
-        {
+        self.walk(path, |node| {
             node.read();
-            (node, rest) = (child, tail);
-        }
-        (node, rest)
+        })
     }
 
     /// Finds the first value here that nothing has read, which can be this one.
@@ -273,6 +283,27 @@ impl Node<Template> {
         children.flat_map(|(_, node)| node.references()).collect()
     }
 
+    /// The value that `path` leads to when references are followed. A loop leads nowhere.
+    pub fn look_up(&self, path: &KeyPath) -> Option<&Value<Template>> {
+        let mut path = path.clone();
+        let mut passed = BTreeSet::new();
+        loop {
+            let (node, rest) = self.walk(path.segments(), |_| {});
+            let target = match &node.value {
+                Value::String(template) => template.as_reference(),
+                _ => None,
+            };
+            let Some(target) = target else {
+                return rest.is_empty().then_some(&node.value);
+            };
+            let next = target.segments().iter().chain(rest).cloned().collect();
+            if !passed.insert(path.without(rest)) {
+                return None;
+            }
+            path = next;
+        }
+    }
+
     /// Lays `over` on top: tables combine key by key, and anything else is replaced. The targets
     /// of references that this removes are added to `dropped`.
     pub fn merge(&mut self, over: Self, dropped: &mut Vec<KeyPath>) {
@@ -311,14 +342,10 @@ impl Node<Template> {
     fn set(
         &mut self,
         path: &[String],
-        mut over: Self,
+        over: Self,
         dropped: &mut Vec<KeyPath>,
     ) -> Result<(), &'static str> {
         let Some((segment, rest)) = path.split_first() else {
-            let text = over.text.as_deref();
-            if let Some(value) = text.and_then(|text| self.value.parse_like(text)) {
-                over.value = value;
-            }
             self.merge(over, dropped);
             return Ok(());
         };

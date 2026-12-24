@@ -197,13 +197,53 @@ fn a_variant_needs_one_key_and_a_tuple_its_own_length() {
         let config = files(&[("default.toml", config)]).loader().load().unwrap();
         message(config.extract_at::<Store>("store"))
     };
+    for (config, expected) in [
+        (
+            "[store.disk]\npath = 'p'\n[store.s3]",
+            "1:2: `store`: expected a table with one key, one of `disk`, `s3`, found `disk`, `s3`",
+        ),
+        (
+            "store = {}",
+            "1:9: `store`: expected a table with one key, one of `disk`, `s3`, found none",
+        ),
+        (
+            "store = { s3 = ['a', 'b', 'c'] }",
+            "1:16: `store.s3`: expected tuple variant Store::S3, found an array of length 3",
+        ),
+    ] {
+        assert_eq!(store(config), format!("default.toml:{expected}"));
+    }
+}
+
+#[test]
+fn a_later_layer_can_switch_a_tagged_variant() {
+    #[derive(Debug, Deserialize, PartialEq)]
+    enum Named {
+        Disk { path: String },
+        Cloud { bucket: String },
+    }
+    #[derive(Debug, Deserialize, PartialEq)]
+    #[serde(tag = "type")]
+    enum Tagged {
+        Disk { path: String },
+        Cloud { bucket: String },
+    }
+    let files = files(&[
+        (
+            "default.toml",
+            "named = { Disk = { path = 'p' } }\ntagged = { type = 'Disk', path = 'p' }",
+        ),
+        (
+            "local.toml",
+            "named = { Cloud = { bucket = 'b' } }\ntagged = { type = 'Cloud', bucket = 'b' }",
+        ),
+    ]);
+    let config = files.loader().load().unwrap();
+    // Both tables have all of their keys, because tables combine.
+    config.extract_at::<Named>("named").unwrap_err();
     assert_eq!(
-        store("[store.disk]\npath = 'p'\n[store.s3]"),
-        "default.toml:1:2: `store`: expected a table with one key, one of `disk`, `s3`, found 2 keys"
-    );
-    assert_eq!(
-        store("store = { s3 = ['a', 'b', 'c'] }"),
-        "default.toml:1:16: `store.s3`: expected tuple variant Store::S3, found an array of length 3"
+        config.extract_at::<Tagged>("tagged").unwrap(),
+        Tagged::Cloud { bucket: "b".into() }
     );
 }
 

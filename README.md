@@ -50,6 +50,10 @@ Each layer overrides the ones before it. Tables combine key by key. Everything e
 4. Environment variables apply when `Loader::env_prefix` or `Loader::env_var` lets them in.
 5. Values that the program passes to `Loader::set`, such as command-line flags, come last.
 
+Because tables combine, a later layer cannot turn `[store.disk]` into `[store.s3]`. Both keys stay,
+and an enum needs exactly one. With `#[serde(tag = "type")]` it works, because the later layer
+replaces `type`.
+
 ### The run mode
 
 The run mode is the value of the key `run_mode`. `default.toml` can set it, the variable `RUN_MODE`
@@ -101,13 +105,15 @@ assert_eq!(url, "postgresql://10.0.0.5:6432/mydb");
 # Ok::<(), grafton_config::Error>(())
 ```
 
+Several names can be tied to one key. The first of them that is set counts.
+
 Declare such a flag without a default, here as an `Option`. A default would count as typed, and
 override every file. It belongs in `default.toml`.
 
 ## References
 
 - `"${server.port}"` alone takes the value and type of its target, including tables and arrays.
-- `"http://${server.host}/"` inserts a single value as text.
+- `"http://${server.host}/"` inserts a single value as text. The text of a variable stays unchanged.
 - `${hosts.0}` is an array element, and `${clients.'example.com'.id}` quotes a key.
 - `$${` is a literal `${`.
 
@@ -120,8 +126,9 @@ Overrides replace a reference like any other value. With `client = "${defaults}"
 
 ## Mistakes
 
-An error about a value names its key, and its file position, variable or flag. The value itself is
-never shown, but a type can do that in its own error, as `url::Url` does.
+An error names the key, and the file position, variable or flag that the value comes from. An error
+in the syntax of a file has only the position. The value itself is never shown, but a type can do
+that in its own error, as `url::Url` does.
 
 `Config::deny_unused` fails if a layer sets a key that nothing reads, which catches misspelled names.
 Call it after the last `extract`.
@@ -133,9 +140,9 @@ piece, and only then looks at its fields. Inside such a type, and inside a `toml
 
 - An error names the whole value, not the key.
 - `deny_unused` counts every key as read.
-- The text of a variable becomes the kind of value that it replaces in a file. If it replaces
-  nothing, it stays text unless it is written as an array or a table. So give each number and
-  boolean in such a type a value in `default.toml`.
+- The text of a variable or a flag becomes an array or a table if it is written as one. Any other
+  text becomes the kind of value that it replaces in a file, and stays text if there is none. So
+  give each number, boolean and date in such a type a value in `default.toml`.
 
 Instead of `flatten`, extract each struct on its own.
 

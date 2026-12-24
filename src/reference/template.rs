@@ -43,6 +43,14 @@ impl Template {
         }
     }
 
+    /// The target, if the text is one whole reference.
+    pub fn as_reference(&self) -> Option<&KeyPath> {
+        match self.parts() {
+            [Part::Reference(target)] => Some(target),
+            _ => None,
+        }
+    }
+
     /// Parses `text`. In a run of `$` before a `{`, each pair stands for one literal `$`, and a `$`
     /// left over starts a reference.
     pub fn parse(text: &str) -> Result<Self, InvalidReference> {

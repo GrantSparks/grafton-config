@@ -84,8 +84,13 @@ impl de::Error for Failure {
     }
 
     fn unknown_variant(_: &str, expected: &'static [&'static str]) -> Self {
-        Self::custom(format_args!("expected one of `{}`", expected.join("`, `")))
+        Self::custom(format_args!("expected one of {}", quoted(expected)))
     }
+}
+
+fn quoted(keys: impl IntoIterator<Item: fmt::Display>) -> String {
+    let keys: Vec<_> = keys.into_iter().map(|key| format!("`{key}`")).collect();
+    keys.join(", ")
 }
 
 /// Describes a value without showing it, because it may be secret.
@@ -267,11 +272,16 @@ impl<'de> Deserializer<'de> for &Node<String> {
                     visitor.visit_enum(MapAccessDeserializer::new(entries))
                 })
             }
-            (Value::Table(entries), _) => Err(Failure::custom(format_args!(
-                "expected a table with one key, one of `{}`, found {} keys",
-                variants.join("`, `"),
-                entries.len(),
-            ))),
+            (Value::Table(entries), _) => {
+                let found = match entries.len() {
+                    0 => "none".to_owned(),
+                    _ => quoted(entries.keys()),
+                };
+                Err(Failure::custom(format_args!(
+                    "expected a table with one key, one of {}, found {found}",
+                    quoted(variants),
+                )))
+            }
             (_, Some(text)) | (Value::String(text), _) => {
                 Text(text).deserialize_enum(name, variants, visitor)
             }

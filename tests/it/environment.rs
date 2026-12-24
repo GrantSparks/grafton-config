@@ -4,7 +4,7 @@ use std::{collections::HashMap, ffi::OsString, path::Path};
 
 use grafton_config::{Error, Loader};
 use serde::{Deserialize, de::DeserializeOwned};
-use toml::{Table, value::Datetime};
+use toml::{Table, Value, value::Datetime};
 
 use crate::support::files;
 
@@ -145,14 +145,66 @@ fn a_type_that_takes_anything_gets_what_the_text_looks_like() {
         let variables = [("APP_STORE__SIZE", "1.5"), ("APP_STORE__FAST", "true")];
         read::<Store>(&default, &variables, "store")
     };
-    let expected = Store::Disk {
-        size: 1.5,
-        fast: true,
-    };
     // The values in the file show what the texts have to be.
-    assert_eq!(store("size = 1\nfast = false").unwrap(), expected);
-    assert_eq!(store("size = 1.0\nfast = false").unwrap(), expected);
+    assert_eq!(
+        store("size = 1\nfast = false").unwrap(),
+        Store::Disk {
+            size: 1.5,
+            fast: true
+        }
+    );
     store("").unwrap_err();
+}
+
+#[test]
+fn text_becomes_the_kind_of_value_that_it_replaces_in_a_file() {
+    let float = Value::Float;
+    for (default, text, expected) in [
+        ("v = 1", "2", Value::Integer(2)),
+        ("v = 1", "0.5", float(0.5)),
+        ("v = 1.0", "2", float(2.0)),
+        ("v = 1.0", "inf", float(f64::INFINITY)),
+        ("v = true", "false", Value::Boolean(false)),
+        ("v = 1", "", "".into()),
+        // This is a word, although a float could be read from it.
+        ("v = 1", "infinity", "infinity".into()),
+        ("v = 'x'", "2", "2".into()),
+        ("v = [1]", "2", "2".into()),
+        ("", "2", "2".into()),
+        // What is written as an array becomes one everywhere.
+        ("v = 'x'", "[2]", Value::Array(vec![Value::Integer(2)])),
+        // References lead to the value in the file.
+        ("v = '${a}'\na = '${b}'\nb = 1", "2", Value::Integer(2)),
+        (
+            "v = '${a.x.y}'\na = '${b}'\n[b.x]\ny = 1",
+            "2",
+            Value::Integer(2),
+        ),
+        ("v = '${a} m'\na = 1", "2", "2".into()),
+        // These lead nowhere.
+        ("v = '${a.b}'\na = 1", "2", "2".into()),
+        ("v = '${a}'", "2", "2".into()),
+        ("v = '${a}'\na = '${v}'", "2", "2".into()),
+        ("v = '${v.v}'", "2", "2".into()),
+    ] {
+        let files = files(&[("default.toml", default)]);
+        let loader = files.loader().env_prefix("APP");
+        let value = |loader: Loader| loader.load().unwrap().extract_at::<Value>("v").unwrap();
+        assert_eq!(
+            value(loader.clone().env([("APP_V", text)])),
+            expected,
+            "{text:?} over {default:?}"
+        );
+        // It does not matter what a variable says in between.
+        for between in ["", "x", "3"] {
+            let loader = loader.clone().env([("APP_V", between)]);
+            assert_eq!(
+                value(loader.set("v", text, "flag -v")),
+                expected,
+                "{text:?} over {between:?} over {default:?}"
+            );
+        }
+    }
 }
 
 #[test]

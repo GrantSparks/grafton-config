@@ -37,6 +37,16 @@ impl Override {
         Ok(Self { key, node })
     }
 
+    /// Gives plain text the kind of value that it replaces in `files`, if it can be read as one.
+    pub fn imitate(&mut self, files: &Node<Template>) {
+        if let Some(text) = self.node.plain_text()
+            && let Some(replaced) = files.look_up(&self.key)
+            && let Some(value) = replaced.parse_like(text)
+        {
+            self.node.value = value;
+        }
+    }
+
     /// The error if this value cannot be set.
     pub fn error(&self, message: impl Into<String>) -> Error {
         invalid(&self.key, &self.node.place.origin, message)

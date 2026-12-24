@@ -138,6 +138,29 @@ fn references_reach_into_variables() {
 }
 
 #[test]
+fn the_text_of_a_variable_is_inserted_exactly() {
+    for (default, text) in [
+        ("1.2", "1.10"),
+        ("123", "012"),
+        ("2024-01-02", "2024-01-02 03:04:05"),
+        ("'x'", " padded "),
+        ("'x'", "[1, { a = 2 }]"),
+    ] {
+        let default = format!("v = {default}\nall = 'v=${{v}}'");
+        let config = files(&[("default.toml", &default)])
+            .loader()
+            .env_prefix("APP")
+            .env([("APP_V", text)])
+            .load()
+            .unwrap();
+        let all: String = config.extract_at("all").unwrap();
+        assert_eq!(all, format!("v={text}"));
+        // That used all of it.
+        config.deny_unused().unwrap();
+    }
+}
+
+#[test]
 fn a_wrong_value_is_reported_where_it_was_written() {
     let files = files(&[(
         "default.toml",

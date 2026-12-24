@@ -18,6 +18,7 @@ only produce text.
 | `load_config_from_dir::<T>(dir)` | `Loader::new(dir).load()?.extract::<T>()` |
 | `impl TokenExpandingConfig for T {}` | Nothing. `T` needs only `Deserialize` |
 | `GraftonConfig` and `GraftonConfigProvider` | A `run_mode` field in `T`, if the program needs it |
+| `run_mode` in `{run_mode}.toml` or `local.toml` | An error. Of the files, only `default.toml` can set it |
 | `local.toml` loads before `{run_mode}.toml` | It loads after it, so one machine can override a mode |
 | `\${name}` for a literal `${name}` | `$${name}`. A backslash is ordinary text |
 | `${name}` stays as it is if `name` is undefined | It is an error |
@@ -38,8 +39,8 @@ Rust 1.88 or later is required.
 
 ### Changed
 
-- Errors give the key, and the file, line and column, variable or flag that it came from. They
-  never show the value.
+- Errors say where a value comes from: file, line and column, or the variable or flag. Except for
+  errors in the syntax of a file, they also name the key. They never show the value.
 - A missing `default.toml` is an error, and so is a selected mode without a file.
 
 ### Fixed

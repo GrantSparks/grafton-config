@@ -122,7 +122,7 @@ impl<'t> Resolver<'t> {
 
     /// Replaces the references in `text`. Every string it needs is done.
     fn fill_in(&self, text: &Text<'t>) -> Result<Node<String>, Error> {
-        if let [Part::Reference(target)] = text.template.parts() {
+        if let Some(target) = text.template.as_reference() {
             let mut copy = self.value(target, text)?;
             copy.reference = Some(text.node.place.clone());
             return Ok(copy);
@@ -133,6 +133,8 @@ impl<'t> Resolver<'t> {
                 Part::Literal(literal) => filled.push_str(literal),
                 Part::Reference(target) => {
                     let node = self.value(target, text)?;
+                    // Text that is written as an array goes in with everything inside it.
+                    node.read_all();
                     filled.push_str(&as_text(node).map_err(|kind| Error::NotText {
                         key: text.path.clone(),
                         target: target.clone(),
@@ -226,6 +228,9 @@ fn cycle(waiting: &[Waiting<'_>], text: &Text<'_>) -> Error {
 
 /// The text of a single value. The error says what the value is if it is not a single one.
 fn as_text(node: Node<String>) -> Result<String, &'static str> {
+    if let Some(text) = node.text {
+        return Ok(text);
+    }
     match node.value {
         Value::String(value) => Ok(value),
         Value::Boolean(value) => Ok(value.to_string()),
@@ -233,7 +238,7 @@ fn as_text(node: Node<String>) -> Result<String, &'static str> {
         // `Debug` keeps the point in whole numbers such as `1.0`.
         Value::Float(value) => Ok(format!("{value:?}")),
         Value::Datetime(value) => Ok(value.to_string()),
-        Value::Array(_) => node.text.ok_or("an array"),
-        Value::Table(_) => node.text.ok_or("a table"),
+        Value::Array(_) => Err("an array"),
+        Value::Table(_) => Err("a table"),
     }
 }
