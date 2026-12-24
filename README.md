@@ -141,6 +141,10 @@ that in its own error, as `url::Url` does.
 `Config::deny_unused` fails if a layer sets a key that nothing reads, which catches misspelled names.
 Call it after the last `extract`.
 
+`Config::origin_at` says where any key comes from. It does not show the value or count it as read,
+so a program can list the origin of each setting and still use `deny_unused`. A key that a reference
+like `"${defaults}"` made has two origins: that of the reference, and that of the value.
+
 ## Types that hide what they want
 
 Serde reads a type with `#[serde(flatten)]`, `#[serde(tag = "...")]` or `#[serde(untagged)]` in one
@@ -153,6 +157,14 @@ piece, and only then looks at its fields. Inside such a type, and inside a `toml
   give each number, boolean and date in such a type a value in `default.toml`.
 
 Instead of `flatten`, extract each struct on its own.
+
+## Fields that are only known at run time
+
+A program that loads plugins, or a binding for another language, learns only when it runs what to
+read. It does not need a `toml::Value` for that. It can pass its own `serde::de::DeserializeSeed` to
+`Config::extract_seed` or `Config::extract_at_seed`, and ask for each value as the type that it
+wants. Then everything works as it does with a struct. To see such a seed at work, run
+`cargo run --example fields host:text port:integer` in this repository.
 
 ## Background
 

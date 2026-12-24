@@ -48,6 +48,27 @@ impl fmt::Display for Origin {
     }
 }
 
+/// Where a key and its value come from, according to [`Config::origin_at`](crate::Config::origin_at).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Provenance {
+    key: Origin,
+    value: Origin,
+}
+
+impl Provenance {
+    /// Where the key is set. For a key inside a copy, this is the reference that made the copy.
+    #[must_use]
+    pub const fn key_origin(&self) -> &Origin {
+        &self.key
+    }
+
+    /// Where the value is written. For a copy, this is the original.
+    #[must_use]
+    pub const fn value_origin(&self) -> &Origin {
+        &self.value
+    }
+}
+
 /// A place in a layer where something is written.
 #[derive(Clone)]
 pub struct Place {
@@ -240,7 +261,11 @@ impl<S> Node<S> {
     }
 
     /// Follows `path` as far as it leads. Returns the value there and what is left of the path.
-    fn walk<'p>(&self, path: &'p [String], pass: impl Fn(&Self)) -> (&Self, &'p [String]) {
+    fn walk<'a, 'p>(
+        &'a self,
+        path: &'p [String],
+        mut pass: impl FnMut(&'a Self),
+    ) -> (&'a Self, &'p [String]) {
         let (mut node, mut rest) = (self, path);
         while let Some((segment, tail)) = rest.split_first()
             && let Some(child) = node.child(segment)
@@ -262,6 +287,19 @@ impl<S> Node<S> {
         self.walk(path, |node| {
             node.read();
         })
+    }
+
+    /// Does what [`walk`](Self::walk) does, but returns where the value comes from.
+    pub fn trace<'p>(&self, path: &'p [String]) -> (&Self, Provenance, &'p [String]) {
+        let mut copy = None;
+        let (node, rest) = self.walk(path, |node| copy = copy.or(node.reference.as_ref()));
+        // A path that leads into a copy is not written anywhere from there on.
+        let key = copy.unwrap_or_else(|| node.key_place());
+        let provenance = Provenance {
+            key: key.origin.clone(),
+            value: node.place.origin.clone(),
+        };
+        (node, provenance, rest)
     }
 
     /// Finds the first value here that nothing has read, which can be this one.

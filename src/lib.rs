@@ -13,4 +13,4 @@ pub use config::Config;
 pub use error::Error;
 pub use key_path::KeyPath;
 pub use loader::Loader;
-pub use tree::Origin;
+pub use tree::{Origin, Provenance};

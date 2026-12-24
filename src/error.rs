@@ -9,7 +9,8 @@ use crate::{
 /// Why a configuration could not be loaded or read.
 ///
 /// Messages name keys, positions and the run mode. This crate never puts any other value from the
-/// configuration in them, because it may be secret. A type's own `Deserialize` implementation can.
+/// configuration in them, because it may be secret. A type's own `Deserialize` implementation can,
+/// and so can the seed given to [`Config::extract_seed`](crate::Config::extract_seed).
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {

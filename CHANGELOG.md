@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Config::origin_at`, which says where a key and its value come from. It does not show the value or
+  count it as read.
+- `Config::extract_seed` and `Config::extract_at_seed`, for programs that learn only when they run
+  what to read.
+
 ### Changed
 
 - At most 100 tables, arrays and references can lead to a value. Until now references did not count,

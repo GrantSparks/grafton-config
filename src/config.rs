@@ -1,8 +1,8 @@
-use std::fmt;
+use std::{fmt, marker::PhantomData};
 
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, DeserializeSeed};
 
-use crate::{Error, KeyPath, de::Failure, tree::Node};
+use crate::{Error, KeyPath, Provenance, de::Failure, tree::Node};
 
 /// A loaded configuration: every layer merged and every reference resolved.
 ///
@@ -18,7 +18,7 @@ impl Config {
     ///
     /// Returns [`Error::Mismatch`] if the values do not fit `T`.
     pub fn extract<T: DeserializeOwned>(&self) -> Result<T, Error> {
-        read(&self.0, &KeyPath::default())
+        self.extract_seed(PhantomData::<T>)
     }
 
     /// Reads the value at `key`, such as `server` or `server.tls`, into `T`.
@@ -28,13 +28,76 @@ impl Config {
     /// Returns [`Error::MissingKey`] if nothing is defined there. Also fails if `key` is not
     /// written like one, or if the value does not fit `T`.
     pub fn extract_at<T: DeserializeOwned>(&self, key: &str) -> Result<T, Error> {
+        self.extract_at_seed(key, PhantomData::<T>)
+    }
+
+    /// Reads the whole configuration with `seed`, for a program that learns only when it runs what
+    /// to read.
+    ///
+    /// The seed asks for each value as the type that it wants, so the text of a variable is read as
+    /// [that type](crate#environment-variables). It takes a value that it does not want as an
+    /// [`IgnoredAny`](serde::de::IgnoredAny), which does not count as reading it. The example
+    /// `fields` in the repository has such a seed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Mismatch`] if the values do not fit. The message of an error that the seed
+    /// makes itself is shown as it is, so it should not have a value in it that may be secret.
+    pub fn extract_seed<'de, S: DeserializeSeed<'de>>(&self, seed: S) -> Result<S::Value, Error> {
+        read(&self.0, &KeyPath::default(), seed)
+    }
+
+    /// Reads the value at `key` with `seed`, as [`extract_seed`](Self::extract_seed) does with the
+    /// whole configuration.
+    ///
+    /// # Errors
+    ///
+    /// Fails like [`extract_at`](Self::extract_at) and [`extract_seed`](Self::extract_seed).
+    pub fn extract_at_seed<'de, S: DeserializeSeed<'de>>(
+        &self,
+        key: &str,
+        seed: S,
+    ) -> Result<S::Value, Error> {
         let key = KeyPath::from_program(key)?;
-        match self.0.follow(key.segments()) {
-            (node, []) => read(node, &key),
-            (node, rest) => Err(node
-                .not_a_collection(&key, rest)
-                .unwrap_or(Error::MissingKey { key })),
-        }
+        let (node, rest) = self.0.follow(key.segments());
+        check_end(node, &key, rest)?;
+        read(node, &key, seed)
+    }
+
+    /// Says where `key` and its value come from. It does not show the value, and does not count as
+    /// reading it.
+    ///
+    /// ```
+    /// # use grafton_config::Loader;
+    /// let loader = Loader::new("examples/config").env_prefix("APP");
+    /// let config = loader.env([("APP_SERVER__PORT", "6432")]).load()?;
+    /// let port = config.origin_at("server.port")?;
+    /// assert_eq!(port.value_origin().to_string(), "environment variable APP_SERVER__PORT");
+    /// # Ok::<(), grafton_config::Error>(())
+    /// ```
+    ///
+    /// The two origins differ only if a reference like `"${defaults}"` is involved, which copies
+    /// its target:
+    ///
+    /// | Written as | Key | Origin of the key | Origin of the value |
+    /// | --- | --- | --- | --- |
+    /// | `port = 5432` | `port` | `5432` | `5432` |
+    /// | `url = "http://${host}"` | `url` | the text | the text, and not what is put into it |
+    /// | `client = "${defaults}"` | `client` | the reference | the value of `defaults` |
+    /// | | `client.name` | the same reference | the value of `defaults.name` |
+    ///
+    /// If the target is a reference too, the value is the one at the end of the chain. A table that
+    /// several layers write comes from the first of them.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::MissingKey`] if nothing is defined there. Also fails if `key` is not
+    /// written like one.
+    pub fn origin_at(&self, key: &str) -> Result<Provenance, Error> {
+        let key = KeyPath::from_program(key)?;
+        let (node, provenance, rest) = self.0.trace(key.segments());
+        check_end(node, &key, rest)?;
+        Ok(provenance)
     }
 
     /// Checks that every value has been read, either into a type or by a reference.
@@ -61,8 +124,22 @@ impl Config {
     }
 }
 
-fn read<T: DeserializeOwned>(node: &Node<String>, key: &KeyPath) -> Result<T, Error> {
-    T::deserialize(node).map_err(|failure: Failure| failure.into_error(key, &node.place.origin))
+/// Fails if `key` leads no further than to `node`, with `rest` left over.
+fn check_end(node: &Node<String>, key: &KeyPath, rest: &[String]) -> Result<(), Error> {
+    if rest.is_empty() {
+        return Ok(());
+    }
+    let error = node.not_a_collection(key, rest);
+    Err(error.unwrap_or_else(|| Error::MissingKey { key: key.clone() }))
+}
+
+fn read<'de, S: DeserializeSeed<'de>>(
+    node: &Node<String>,
+    key: &KeyPath,
+    seed: S,
+) -> Result<S::Value, Error> {
+    seed.deserialize(node)
+        .map_err(|failure: Failure| failure.into_error(key, &node.place.origin))
 }
 
 /// Lists keys and where they were written. Values are left out because they may be secret. A copy

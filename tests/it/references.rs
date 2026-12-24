@@ -6,7 +6,7 @@ use grafton_config::{Error, Loader};
 use serde::Deserialize;
 use toml::{Value, value::Datetime};
 
-use crate::support::{NOT_TOML, extract, files, in_time, load, load_with, message};
+use crate::support::{NOT_TOML, chain, extract, files, in_time, load, load_with, message};
 
 type Values = BTreeMap<String, Value>;
 
@@ -276,18 +276,6 @@ fn a_loop_starts_with_a_reference_and_names_its_tables() {
 
 /// What is said about a value when too much leads to it.
 const TOO_DEEP: &str = "is in a chain of more than 100 tables, arrays and references";
-
-/// A file with a chain of `links` values and then `last`. Each of them is written as `link`, in
-/// which `NEXT` is the key of the next one. The keys are in the order of the chain or `backwards`.
-fn chain(link: &str, links: usize, last: &str, backwards: bool) -> String {
-    let key = |i: usize| format!("k{:03}", if backwards { links - i } else { i });
-    let mut config = format!("{} = {last}\n", key(links));
-    for i in 0..links {
-        let link = link.replace("NEXT", &key(i + 1));
-        writeln!(config, "{} = {link}", key(i)).unwrap();
-    }
-    config
-}
 
 #[test]
 fn references_count_towards_the_nesting_limit() {
