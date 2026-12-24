@@ -1,4 +1,4 @@
 [server]
 host = "localhost"
 port = 5432
-database_url = "postgresql://user:password@${server.host}:${server.port}/mydb"
+url = "postgresql://${server.host}:${server.port}/mydb"

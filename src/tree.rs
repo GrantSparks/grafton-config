@@ -1,0 +1,373 @@
+//! The untyped configuration tree. Every value remembers where it was written.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    fmt,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use toml::value::Datetime;
+
+use crate::{Error, KeyPath, layer::text::Override, reference::Template};
+
+/// Where a configuration value was written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Origin {
+    /// A position in a TOML file. Lines and columns start at 1.
+    File {
+        /// The file.
+        path: Arc<Path>,
+        /// The line in the file.
+        line: usize,
+        /// The column in the line, counted in characters.
+        column: usize,
+    },
+    /// An environment variable.
+    Variable(Arc<str>),
+    /// The program itself, under the name given to [`Loader::set`](crate::Loader::set).
+    Program(Arc<str>),
+}
+
+impl fmt::Display for Origin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::File { path, line, column } => write!(f, "{}:{line}:{column}", path.display()),
+            Self::Variable(name) => write!(f, "environment variable {name}"),
+            Self::Program(source) => f.write_str(source),
+        }
+    }
+}
+
+/// A place in a layer where something is written.
+#[derive(Clone)]
+pub struct Place {
+    pub origin: Origin,
+    /// Whether what is written there has been read. Copies share this.
+    read: Arc<AtomicBool>,
+}
+
+impl Place {
+    fn mark(&self) {
+        self.read.store(true, Ordering::Relaxed);
+    }
+
+    fn is_marked(&self) -> bool {
+        self.read.load(Ordering::Relaxed)
+    }
+}
+
+/// A value and where it comes from.
+///
+/// `S` is how strings are held. Layers are merged as `Node<Template>`. Resolving references turns
+/// that into `Node<String>`, the only kind that can be read into Rust types.
+#[derive(Clone)]
+pub struct Node<S> {
+    pub value: Value<S>,
+    /// What a variable or the program gave. A type that knows what it wants converts this text, and
+    /// a longer text that refers to this value contains it. Types that take anything see `value`.
+    pub text: Option<String>,
+    /// Where the value is written. For a copy that is the original, because a wrong value has to be
+    /// corrected there.
+    pub place: Place,
+    /// Where the reference that made this copy is written.
+    pub reference: Option<Place>,
+}
+
+pub type Table<S> = BTreeMap<String, Node<S>>;
+
+#[derive(Clone)]
+pub enum Value<S> {
+    Boolean(bool),
+    /// Any `i64` or `u64`.
+    Integer(i128),
+    Float(f64),
+    Datetime(Datetime),
+    String(S),
+    Array(Vec<Node<S>>),
+    Table(Table<S>),
+}
+
+impl<S> Value<S> {
+    pub fn integer(text: &str, radix: u32) -> Option<Self> {
+        let value = i128::from_str_radix(text, radix).ok()?;
+        let range = i128::from(i64::MIN)..=i128::from(u64::MAX);
+        range.contains(&value).then_some(Self::Integer(value))
+    }
+
+    /// Reads a float, but not a number so large that it would become infinite.
+    pub fn float(text: &str) -> Option<Self> {
+        let value: f64 = text.parse().ok()?;
+        let overflowed = value.is_infinite() && text.contains(|c: char| c.is_ascii_digit());
+        (!overflowed).then_some(Self::Float(value))
+    }
+
+    /// Reads `text` as the kind of value that this is.
+    pub fn parse_like(&self, text: &str) -> Option<Self> {
+        match self {
+            Self::Boolean(_) => text.parse().ok().map(Self::Boolean),
+            Self::Integer(_) => Self::integer(text, 10).or_else(|| {
+                // Over an integer, `infinity` is a word.
+                Self::float(text).filter(|value| matches!(value, Self::Float(f) if f.is_finite()))
+            }),
+            Self::Float(_) => Self::float(text),
+            Self::Datetime(_) => text.parse().ok().map(Self::Datetime),
+            Self::String(_) | Self::Array(_) | Self::Table(_) => None,
+        }
+    }
+}
+
+impl<S> Node<S> {
+    pub fn new(value: Value<S>, origin: Origin) -> Self {
+        let read = Arc::default();
+        Self {
+            value,
+            text: None,
+            place: Place { origin, read },
+            reference: None,
+        }
+    }
+
+    /// The same node with its value in another form.
+    pub fn with_value<T>(&self, value: Value<T>) -> Node<T> {
+        Node {
+            value,
+            text: self.text.clone(),
+            place: self.place.clone(),
+            reference: self.reference.clone(),
+        }
+    }
+
+    /// The value, which counts as read from now on.
+    pub fn read(&self) -> &Value<S> {
+        self.place.mark();
+        self.key_place().mark();
+        &self.value
+    }
+
+    /// Counts this value and everything inside it as read.
+    pub fn read_all(&self) {
+        self.read();
+        for (_, node) in self.children() {
+            node.read_all();
+        }
+    }
+
+    /// What a variable or the program gave, if it is not written as an array or a table.
+    pub fn plain_text(&self) -> Option<&str> {
+        match self.value {
+            Value::Array(_) | Value::Table(_) => None,
+            _ => self.text.as_deref(),
+        }
+    }
+
+    /// Where the key of this value is written.
+    pub fn key_place(&self) -> &Place {
+        self.reference.as_ref().unwrap_or(&self.place)
+    }
+
+    /// The value under a table key or at an array index.
+    fn child(&self, segment: &str) -> Option<&Self> {
+        match &self.value {
+            Value::Table(entries) => entries.get(segment),
+            Value::Array(items) => items.get(index(segment)?),
+            _ => None,
+        }
+    }
+
+    /// Every value directly inside this one, with its key or index.
+    pub fn children(&self) -> Vec<(String, &Self)> {
+        match &self.value {
+            Value::Table(entries) => entries
+                .iter()
+                .map(|(key, node)| (key.clone(), node))
+                .collect(),
+            Value::Array(items) => items
+                .iter()
+                .enumerate()
+                .map(|(index, node)| (index.to_string(), node))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Follows `path` as far as it leads. Returns the value there and what is left of the path.
+    fn walk<'p>(&self, path: &'p [String], pass: impl Fn(&Self)) -> (&Self, &'p [String]) {
+        let (mut node, mut rest) = (self, path);
+        while let Some((segment, tail)) = rest.split_first()
+            && let Some(child) = node.child(segment)
+        {
+            pass(node);
+            (node, rest) = (child, tail);
+        }
+        (node, rest)
+    }
+
+    /// The value at `path` inside this one.
+    pub fn find(&self, path: &[String]) -> Option<&Self> {
+        let (node, rest) = self.walk(path, |_| {});
+        rest.is_empty().then_some(node)
+    }
+
+    /// Follows `path` as far as it leads. Returns the value there and what is left of the path.
+    /// Every value that it goes through counts as read.
+    pub fn follow<'p>(&self, path: &'p [String]) -> (&Self, &'p [String]) {
+        self.walk(path, |node| {
+            node.read();
+        })
+    }
+
+    /// Finds the first value here that nothing has read, which can be this one.
+    ///
+    /// Values that refer to others go first, because they can be why nothing reads the others.
+    pub fn first_unused(&self) -> Option<Unused<'_>> {
+        let place = self.key_place();
+        let mut read = place.is_marked();
+        let mut refers = self.reference.is_some();
+        let mut first: Option<Unused<'_>> = None;
+        // The original has everything that is in a copy.
+        let children = if refers { Vec::new() } else { self.children() };
+        for (key, node) in children {
+            let Some(mut unused) = node.first_unused() else {
+                read = true;
+                continue;
+            };
+            read |= !unused.path.is_empty();
+            refers |= unused.refers;
+            unused.path.push(key);
+            if first
+                .as_ref()
+                .is_none_or(|first| unused.refers && !first.refers)
+            {
+                first = Some(unused);
+            }
+        }
+        if read {
+            return first;
+        }
+        Some(Unused {
+            path: Vec::new(),
+            origin: &place.origin,
+            refers,
+        })
+    }
+}
+
+/// A value that nothing has read.
+pub struct Unused<'a> {
+    /// The path to it, innermost key first.
+    pub path: Vec<String>,
+    /// Where its key is written.
+    pub origin: &'a Origin,
+    /// Whether it is or contains a copy of another value.
+    refers: bool,
+}
+
+/// Reads an array index. Each index has one form, so two paths are the same if their texts are.
+fn index(segment: &str) -> Option<usize> {
+    let index: usize = segment.parse().ok()?;
+    (index.to_string() == segment).then_some(index)
+}
+
+impl Node<Template> {
+    /// The target of every reference inside this value.
+    pub fn references(&self) -> Vec<KeyPath> {
+        if let Value::String(template) = &self.value {
+            return template.references();
+        }
+        let children = self.children().into_iter();
+        children.flat_map(|(_, node)| node.references()).collect()
+    }
+
+    /// The value that `path` leads to when references are followed. A loop leads nowhere.
+    pub fn look_up(&self, path: &KeyPath) -> Option<&Value<Template>> {
+        let mut path = path.clone();
+        let mut passed = BTreeSet::new();
+        loop {
+            let (node, rest) = self.walk(path.segments(), |_| {});
+            let target = match &node.value {
+                Value::String(template) => template.as_reference(),
+                _ => None,
+            };
+            let Some(target) = target else {
+                return rest.is_empty().then_some(&node.value);
+            };
+            let next = target.segments().iter().chain(rest).cloned().collect();
+            if !passed.insert(path.without(rest)) {
+                return None;
+            }
+            path = next;
+        }
+    }
+
+    /// Lays `over` on top: tables combine key by key, and anything else is replaced. The targets
+    /// of references that this removes are added to `dropped`.
+    pub fn merge(&mut self, over: Self, dropped: &mut Vec<KeyPath>) {
+        match (&mut self.value, over) {
+            (
+                Value::Table(entries),
+                Self {
+                    value: Value::Table(over),
+                    text,
+                    ..
+                },
+            ) => {
+                self.text = text;
+                for (key, node) in over {
+                    match entries.entry(key) {
+                        Entry::Occupied(mut entry) => entry.get_mut().merge(node, dropped),
+                        Entry::Vacant(entry) => {
+                            entry.insert(node);
+                        }
+                    }
+                }
+            }
+            (_, over) => {
+                dropped.extend(self.references());
+                *self = over;
+            }
+        }
+    }
+
+    /// Lays a value from a variable or from the program on the one at its key.
+    pub fn apply(&mut self, over: &Override, dropped: &mut Vec<KeyPath>) -> Result<(), Error> {
+        self.set(over.key.segments(), over.node.clone(), dropped)
+            .map_err(|message| over.error(message))
+    }
+
+    fn set(
+        &mut self,
+        path: &[String],
+        over: Self,
+        dropped: &mut Vec<KeyPath>,
+    ) -> Result<(), &'static str> {
+        let Some((segment, rest)) = path.split_first() else {
+            self.merge(over, dropped);
+            return Ok(());
+        };
+        // From here on, this value is more than its text.
+        self.text = None;
+        match &mut self.value {
+            Value::Table(entries) => {
+                if let Some(node) = entries.get_mut(segment) {
+                    return node.set(rest, over, dropped);
+                }
+                let node = rest.iter().rev().fold(over, |node, key| {
+                    let origin = node.place.origin.clone();
+                    Self::new(Value::Table(Table::from([(key.clone(), node)])), origin)
+                });
+                entries.insert(segment.clone(), node);
+                Ok(())
+            }
+            Value::Array(items) => index(segment)
+                .and_then(|index| items.get_mut(index))
+                .ok_or("is an item that the array does not have")?
+                .set(rest, over, dropped),
+            _ => Err("is inside a value that is not a table"),
+        }
+    }
+}

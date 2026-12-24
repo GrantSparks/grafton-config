@@ -1,0 +1,75 @@
+//! The sources a configuration is built from.
+
+pub mod environment;
+pub mod file;
+pub mod text;
+
+use std::borrow::Cow;
+
+use toml::{Spanned, de::DeValue};
+
+use crate::{
+    Error, Origin,
+    reference::{InvalidReference, Template},
+    tree::{Node, Value},
+};
+
+/// How many tables and arrays can be inside each other. The limits of `toml` allow thousands, and
+/// each one takes some of the stack.
+const MAX_DEPTH: usize = 100;
+
+/// Text that TOML is parsed from.
+trait Source {
+    /// The origin of what is at byte `offset`.
+    fn origin(&self, offset: usize) -> Origin;
+
+    /// What the text of a string stands for.
+    fn string(&self, text: &str) -> Result<Template, InvalidReference>;
+
+    fn error(&self, offset: usize, message: impl Into<String>) -> Error {
+        Error::Syntax {
+            origin: self.origin(offset),
+            message: message.into(),
+        }
+    }
+
+    /// Reads a value that is inside `depth` tables and arrays.
+    fn node(&self, value: Spanned<DeValue<'_>>, depth: usize) -> Result<Node<Template>, Error> {
+        let offset = value.span().start;
+        if depth > MAX_DEPTH {
+            return Err(self.error(offset, "too many tables and arrays inside each other"));
+        }
+        let out_of_range = || self.error(offset, "number is out of range");
+        let value = match value.into_inner() {
+            DeValue::Boolean(value) => Value::Boolean(value),
+            DeValue::Integer(value) => {
+                Value::integer(value.as_str(), value.radix()).ok_or_else(out_of_range)?
+            }
+            DeValue::Float(value) => Value::float(value.as_str()).ok_or_else(out_of_range)?,
+            DeValue::Datetime(value) => Value::Datetime(value),
+            DeValue::String(value) => {
+                let template = self.string(&value);
+                Value::String(template.map_err(|invalid| self.error(offset, invalid.to_string()))?)
+            }
+            DeValue::Array(items) => {
+                let items = items.into_iter().map(|item| self.node(item, depth + 1));
+                Value::Array(items.collect::<Result<_, _>>()?)
+            }
+            DeValue::Table(entries) => {
+                let entries = entries
+                    .into_iter()
+                    .map(|(key, item)| Ok((self.key(&key)?, self.node(item, depth + 1)?)));
+                Value::Table(entries.collect::<Result<_, Error>>()?)
+            }
+        };
+        Ok(Node::new(value, self.origin(offset)))
+    }
+
+    fn key(&self, key: &Spanned<Cow<'_, str>>) -> Result<String, Error> {
+        let offset = key.span().start;
+        let template = self.string(key.get_ref());
+        let template = template.map_err(|invalid| self.error(offset, invalid.to_string()))?;
+        let literal = template.as_literal().map(str::to_owned);
+        literal.ok_or_else(|| self.error(offset, "a reference works in a value, not in a key"))
+    }
+}

@@ -1,20 +1,143 @@
-use {serde_json::Value, thiserror::Error};
+use std::{io, path::PathBuf};
 
-#[derive(Debug, Error)]
+use crate::{KeyPath, Origin};
+
+/// Why a configuration could not be loaded or read.
+///
+/// Messages name keys, positions and the run mode. This crate never puts any other value from the
+/// configuration in them, because it may be secret. A type's own `Deserialize` implementation can.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
-    #[error("Invalid config: {0}")]
-    ConfigError(String),
-
-    #[error("Error serializing config: {0}")]
-    SerializationError(String),
-
-    #[error("Error deserializing config: {0}")]
-    DeserializationError(String),
-
-    #[error("Token recursion limit exceeded at depth {depth}. Current path: {path}, Current value: {value:?}")]
-    TokenRecursionLimitExceeded {
-        depth: usize,
-        path: String,
-        value: Value,
+    /// A file exists but could not be read.
+    #[error("cannot read {path}")]
+    Read {
+        /// The file.
+        path: PathBuf,
+        /// The cause.
+        source: io::Error,
     },
+    /// `default.toml` does not exist.
+    #[error("{path} does not exist")]
+    MissingDefault {
+        /// Where the file should be.
+        path: PathBuf,
+    },
+    /// The selected run mode has no file.
+    #[error("run mode `{mode}`, set by {origin}, needs {path}, which does not exist")]
+    MissingRunMode {
+        /// The run mode.
+        mode: String,
+        /// What selected it.
+        origin: Origin,
+        /// Where the file should be.
+        path: PathBuf,
+    },
+    /// The run mode cannot name a file.
+    #[error(
+        "{origin}: a run mode has only ASCII letters, digits, `-` and `_`, and is not `default` or `local`"
+    )]
+    InvalidRunMode {
+        /// What selected it.
+        origin: Origin,
+    },
+    /// `local.toml` or the file of a run mode sets `run_mode`.
+    #[error(
+        "{origin}: `run_mode` belongs in default.toml, because it decides which files are read"
+    )]
+    MisplacedRunMode {
+        /// Where it is set.
+        origin: Origin,
+    },
+    /// A file or the name of an environment variable is malformed.
+    #[error("{origin}: {message}")]
+    Syntax {
+        /// The position of the problem.
+        origin: Origin,
+        /// What is wrong.
+        message: String,
+    },
+    /// A value from an environment variable or the program cannot be set.
+    #[error("{origin}: `{key}` {message}")]
+    InvalidOverride {
+        /// The value.
+        key: KeyPath,
+        /// What sets it.
+        origin: Origin,
+        /// What is wrong.
+        message: String,
+    },
+    /// A reference points at nothing.
+    #[error("{origin}: `{key}` refers to `{target}`, which is not defined")]
+    UndefinedReference {
+        /// The value holding the reference.
+        key: KeyPath,
+        /// What it refers to.
+        target: KeyPath,
+        /// Where the value is written.
+        origin: Origin,
+    },
+    /// References form a loop.
+    #[error("{origin}: references form a loop: {}", display_chain(chain))]
+    ReferenceCycle {
+        /// The keys in the loop, ending with the first one again.
+        chain: Vec<KeyPath>,
+        /// Where the first key is written.
+        origin: Origin,
+    },
+    /// A table or an array is used inside text.
+    #[error("{origin}: `{key}` puts `{target}` inside text, but it is {kind}")]
+    NotText {
+        /// The value holding the reference.
+        key: KeyPath,
+        /// What it refers to.
+        target: KeyPath,
+        /// What the target is.
+        kind: &'static str,
+        /// Where the value is written.
+        origin: Origin,
+    },
+    /// A value does not fit the Rust type it is read into.
+    #[error("{origin}: {}{message}", display_key(key))]
+    Mismatch {
+        /// The value. The path is empty for the whole configuration.
+        key: KeyPath,
+        /// Where it is written.
+        origin: Origin,
+        /// What is wrong.
+        message: String,
+    },
+    /// Nothing has read a value, so its key may be misspelled.
+    #[error("{origin}: `{key}` is set, but nothing reads it")]
+    Unused {
+        /// The value.
+        key: KeyPath,
+        /// Where it is written.
+        origin: Origin,
+    },
+    /// The key passed to [`Config::extract_at`](crate::Config::extract_at) is not defined.
+    #[error("`{key}` is not defined")]
+    MissingKey {
+        /// The key.
+        key: KeyPath,
+    },
+    /// The program named a key that is not written like one.
+    #[error("`{text}` is not a key such as `server.port`")]
+    InvalidKey {
+        /// The text.
+        text: String,
+    },
+}
+
+fn display_chain(chain: &[KeyPath]) -> String {
+    let keys: Vec<_> = chain.iter().map(|key| format!("`{key}`")).collect();
+    keys.join(" -> ")
+}
+
+fn display_key(key: &KeyPath) -> String {
+    if key.segments().is_empty() {
+        String::new()
+    } else {
+        format!("`{key}`: ")
+    }
 }
