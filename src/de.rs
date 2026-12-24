@@ -20,6 +20,7 @@ use toml_datetime::de::{DatetimeDeserializer, is_datetime};
 
 use crate::{
     Error, KeyPath, Origin,
+    error::quoted,
     layer::text::EXPECTED,
     tree::{Node, Table, Value},
 };
@@ -84,17 +85,12 @@ impl de::Error for Failure {
     }
 
     fn unknown_variant(_: &str, expected: &'static [&'static str]) -> Self {
-        Self::custom(format_args!("expected one of {}", quoted(expected)))
+        Self::custom(format_args!("expected one of {}", quoted(expected, ", ")))
     }
 }
 
-fn quoted(keys: impl IntoIterator<Item: fmt::Display>) -> String {
-    let keys: Vec<_> = keys.into_iter().map(|key| format!("`{key}`")).collect();
-    keys.join(", ")
-}
-
 /// Describes a value without showing it, because it may be secret.
-const fn kind<'a>(found: &Unexpected<'a>) -> &'a str {
+pub const fn kind<'a>(found: &Unexpected<'a>) -> &'a str {
     match found {
         Unexpected::Bool(_) => "a boolean",
         Unexpected::Signed(_) | Unexpected::Unsigned(_) => "an integer",
@@ -126,6 +122,17 @@ fn visit<'de, V: Visitor<'de>>(value: &Value<String>, visitor: V) -> Result<V::V
     }
 }
 
+/// Lets a value describe itself, unless it is a date or time, which would do so as a table.
+fn visit_undated<'de, V: Visitor<'de>>(
+    value: &Value<String>,
+    visitor: V,
+) -> Result<V::Value, Failure> {
+    match value {
+        Value::Datetime(_) => Err(Failure::mismatch(&visitor, "a date or time")),
+        _ => visit(value, visitor),
+    }
+}
+
 /// Whether this would become infinite in an `f32`.
 fn overflows_f32(value: &Value<String>) -> bool {
     #[expect(
@@ -138,15 +145,13 @@ fn overflows_f32(value: &Value<String>) -> bool {
 
 const TOO_LARGE: &str = "a number that does not fit";
 
-/// Converts text with [`Text`]. Anything else describes itself, except that a date or time would do
-/// so as a table.
+/// Converts text with [`Text`], and anything else with [`visit_undated`].
 macro_rules! typed {
     ($($method:ident)*) => {$(
         fn $method<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Failure> {
             match (self.read(), &self.text) {
                 (_, Some(text)) => Text(text).$method(visitor),
-                (Value::Datetime(_), _) => Err(Failure::mismatch(&visitor, "a date or time")),
-                (value, _) => visit(value, visitor),
+                (value, None) => visit_undated(value, visitor),
             }
         }
     )*};
@@ -241,8 +246,7 @@ impl<'de> Deserializer<'de> for &Node<String> {
     fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Failure> {
         match (self.read(), self.plain_text()) {
             (_, Some(_)) => Err(Failure::custom(EXPECTED)),
-            (Value::Datetime(_), _) => Err(Failure::mismatch(&visitor, "a date or time")),
-            (value, _) => visit(value, visitor),
+            (value, None) => visit_undated(value, visitor),
         }
     }
 
@@ -275,11 +279,11 @@ impl<'de> Deserializer<'de> for &Node<String> {
             (Value::Table(entries), _) => {
                 let found = match entries.len() {
                     0 => "none".to_owned(),
-                    _ => quoted(entries.keys()),
+                    _ => quoted(entries.keys(), ", "),
                 };
                 Err(Failure::custom(format_args!(
                     "expected a table with one key, one of {}, found {found}",
-                    quoted(variants),
+                    quoted(variants, ", "),
                 )))
             }
             (_, Some(text)) | (Value::String(text), _) => {

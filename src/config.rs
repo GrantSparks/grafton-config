@@ -2,7 +2,7 @@ use std::fmt;
 
 use serde::de::DeserializeOwned;
 
-use crate::{Error, KeyPath, de::Failure, layer::text::EXPECTED, tree::Node};
+use crate::{Error, KeyPath, de::Failure, tree::Node};
 
 /// A loaded configuration: every layer merged and every reference resolved.
 ///
@@ -28,17 +28,12 @@ impl Config {
     /// Returns [`Error::MissingKey`] if nothing is defined there. Also fails if `key` is not
     /// written like one, or if the value does not fit `T`.
     pub fn extract_at<T: DeserializeOwned>(&self, key: &str) -> Result<T, Error> {
-        let key = KeyPath::parse(key).ok_or_else(|| Error::InvalidKey {
-            text: key.to_owned(),
-        })?;
+        let key = KeyPath::from_program(key)?;
         match self.0.follow(key.segments()) {
             (node, []) => read(node, &key),
-            (node, rest) if node.plain_text().is_some() => Err(Error::Mismatch {
-                key: key.without(rest),
-                origin: node.place.origin.clone(),
-                message: EXPECTED.to_owned(),
-            }),
-            _ => Err(Error::MissingKey { key }),
+            (node, rest) => Err(node
+                .not_a_collection(&key, rest)
+                .unwrap_or(Error::MissingKey { key })),
         }
     }
 

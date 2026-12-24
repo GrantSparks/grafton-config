@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, error::Error as _, fs};
 use grafton_config::{Error, Loader};
 use serde::Deserialize;
 
-use crate::support::{Files, files, message};
+use crate::support::{Files, files, load, message};
 
 fn values(loader: &Loader) -> BTreeMap<String, String> {
     loader.load().unwrap().extract().unwrap()
@@ -180,8 +180,9 @@ fn later_files_cannot_set_the_run_mode() {
 fn unusable_run_modes_are_rejected() {
     for mode in ["", "default", "local", "Local", "../secrets", "a.b", "[1]"] {
         let result = all_layers().loader().env([("RUN_MODE", mode)]).load();
-        assert!(
-            matches!(result, Err(Error::InvalidRunMode { .. })),
+        assert_eq!(
+            message(result),
+            "environment variable RUN_MODE: a run mode has only ASCII letters, digits, `-` and `_`, and is not `default` or `local`",
             "{mode:?}"
         );
     }
@@ -200,37 +201,25 @@ fn unreadable_files_are_errors() {
 
 #[test]
 fn a_byte_order_mark_is_not_a_column() {
-    let error = message(
-        files(&[("default.toml", "\u{feff}a = = 1")])
-            .loader()
-            .load(),
-    );
+    let error = message(load("\u{feff}a = = 1"));
     assert!(error.starts_with("default.toml:1:5: "), "{error}");
 }
 
 #[test]
 fn a_key_cannot_hold_a_reference() {
-    let error = message(
-        files(&[("default.toml", "a = 1\n[servers.'${a}']")])
-            .loader()
-            .load(),
-    );
+    let error = message(load("a = 1\n[servers.'${a}']"));
     assert_eq!(
         error,
         "default.toml:2:10: a reference works in a value, not in a key"
     );
-    let files = files(&[("default.toml", "'$${a}' = 'text'")]);
-    assert_eq!(values(&files.loader())["${a}"], "text");
+    let config = load("'$${a}' = 'text'").unwrap();
+    assert_eq!(config.extract_at::<String>("'${a}'").unwrap(), "text");
 }
 
 #[test]
 fn numbers_must_fit() {
     for number in ["18446744073709551616", "-9223372036854775809", "1e400"] {
-        let error = message(
-            files(&[("default.toml", &format!("x = {number}"))])
-                .loader()
-                .load(),
-        );
+        let error = message(load(&format!("x = {number}")));
         assert_eq!(error, "default.toml:1:5: number is out of range");
     }
 }
@@ -244,7 +233,7 @@ fn columns_count_characters() {
         // At the end of the file.
         ("a = 1\nb =", "2:4"),
     ] {
-        let error = message(files(&[("default.toml", config)]).loader().load());
+        let error = message(load(config));
         assert!(
             error.starts_with(&format!("default.toml:{position}: ")),
             "{error}"
@@ -261,7 +250,7 @@ fn nesting_has_a_limit() {
             "[".repeat(arrays),
             "]".repeat(arrays)
         );
-        files(&[("default.toml", &config)]).loader().load()
+        load(&config)
     };
     file(40).unwrap();
     assert_eq!(

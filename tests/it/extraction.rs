@@ -10,7 +10,7 @@ use toml::{
     value::{Date, Datetime},
 };
 
-use crate::support::{extract, files, message};
+use crate::support::{NOT_TOML, extract, files, load, load_with, message};
 
 #[test]
 fn conversions_run_once_and_nothing_is_serialized() {
@@ -176,8 +176,8 @@ fn a_type_can_explain_an_error() {
 
 #[test]
 fn a_type_can_name_what_it_found() {
-    let config = files(&[("default.toml", "day = 2024-01-02T03:04:05")]);
-    let day = config.loader().load().unwrap().extract_at::<Date>("day");
+    let config = load("day = 2024-01-02T03:04:05").unwrap();
+    let day = config.extract_at::<Date>("day");
     assert_eq!(
         message(day),
         "default.toml:1:7: `day`: expected local date, found local datetime"
@@ -194,7 +194,7 @@ fn a_variant_needs_one_key_and_a_tuple_its_own_length() {
         S3(String, String),
     }
     let store = |config: &str| {
-        let config = files(&[("default.toml", config)]).loader().load().unwrap();
+        let config = load(config).unwrap();
         message(config.extract_at::<Store>("store"))
     };
     for (config, expected) in [
@@ -279,6 +279,15 @@ fn two_names_for_one_field_are_reported_at_the_second() {
     );
 }
 
+/// Checks that `result` names the origin and key in `expected` as unused.
+#[track_caller]
+fn assert_unused(result: Result<(), Error>, expected: &str) {
+    assert_eq!(
+        message(result),
+        format!("{expected} is set, but nothing reads it")
+    );
+}
+
 #[test]
 fn unused_keys_are_reported() {
     #[derive(Deserialize)]
@@ -322,21 +331,14 @@ fn unused_keys_are_reported() {
             "local.toml:2:9: `plugin.hosts`",
         ),
     ] {
-        assert_eq!(
-            message(unused(local, &[])),
-            format!("{expected} is set, but nothing reads it")
-        );
+        assert_unused(unused(local, &[]), expected);
     }
-    let config = files(&[("default.toml", "[[servers]]\nport = 1\nprot = 2")]);
-    let config = config.loader().load().unwrap();
+    let config = load("[[servers]]\nport = 1\nprot = 2").unwrap();
     config.extract_at::<Vec<Plugin>>("servers").unwrap();
-    assert_eq!(
-        message(config.deny_unused()),
-        "default.toml:3:8: `servers.0.prot` is set, but nothing reads it"
-    );
-    assert_eq!(
-        message(unused("", &[("APP_PLUGIN_PORT", "1")])),
-        "environment variable APP_PLUGIN_PORT: `plugin_port` is set, but nothing reads it"
+    assert_unused(config.deny_unused(), "default.toml:3:8: `servers.0.prot`");
+    assert_unused(
+        unused("", &[("APP_PLUGIN_PORT", "1")]),
+        "environment variable APP_PLUGIN_PORT: `plugin_port`",
     );
 }
 
@@ -386,10 +388,7 @@ fn unused_keys_are_found_behind_references() {
         }
         match expected {
             "" => config.deny_unused().unwrap(),
-            expected => assert_eq!(
-                message(config.deny_unused()),
-                format!("{expected} is set, but nothing reads it")
-            ),
+            expected => assert_unused(config.deny_unused(), expected),
         }
     }
 }
@@ -397,36 +396,27 @@ fn unused_keys_are_found_behind_references() {
 #[test]
 fn unused_keys_are_found_inside_variables() {
     let unused = |keys: &[&str]| {
-        let config = files(&[("default.toml", "")])
-            .loader()
-            .env_prefix("APP")
-            .env([("APP_SERVER", "{ port = 1, prot = 2 }")])
-            .load()
-            .unwrap();
+        let config = load_with("", [("APP_SERVER", "{ port = 1, prot = 2 }")]).unwrap();
         for key in keys {
             config.extract_at::<String>(key).ok();
         }
-        config.deny_unused().map_err(|error| error.to_string())
+        config.deny_unused()
     };
-    let message = |key| {
-        Err(format!(
-            "environment variable APP_SERVER: `{key}` is set, but nothing reads it"
-        ))
-    };
-    assert_eq!(unused(&[]), message("server"));
+    let server = "environment variable APP_SERVER: `server`";
+    assert_unused(unused(&[]), server);
     // A key that is not there has not been read.
-    assert_eq!(unused(&["server.host"]), message("server"));
-    assert_eq!(unused(&["server.port"]), message("server.prot"));
+    assert_unused(unused(&["server.host"]), server);
+    assert_unused(
+        unused(&["server.port"]),
+        "environment variable APP_SERVER: `server.prot`",
+    );
     // The whole text has been read.
-    assert_eq!(unused(&["server"]), Ok(()));
+    unused(&["server"]).unwrap();
 }
 
 #[test]
 fn parts_can_be_read_separately() {
-    let config = files(&[("default.toml", "[server]\nport = 1\n[other]\nname = 'n'")])
-        .loader()
-        .load()
-        .unwrap();
+    let config = load("[server]\nport = 1\n[other]\nname = 'n'").unwrap();
     assert_eq!(
         config
             .extract_at::<BTreeMap<String, u16>>("server")
@@ -453,7 +443,7 @@ fn parts_can_be_read_separately() {
             .extract_at::<String>("hosts.0")
             .unwrap_err()
             .to_string(),
-        r#"flag --hosts: `hosts`: expected a TOML array such as ["a", "b"] or table such as { a = 1 }"#
+        format!("flag --hosts: `hosts`: {NOT_TOML}")
     );
 }
 

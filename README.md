@@ -57,8 +57,13 @@ replaces `type`.
 ### The run mode
 
 The run mode is the value of the key `run_mode`. `default.toml` can set it, the variable `RUN_MODE`
-overrides that, and `Loader::run_mode` overrides both. Loading fails if the mode is blank or has no
-file. A root struct with `#[serde(deny_unknown_fields)]` needs a field for it.
+overrides that, and `Loader::run_mode` overrides both. Any other variable or flag for this key counts
+too, such as `APP_RUN_MODE` with the prefix `APP`. `{run_mode}.toml` and `local.toml` cannot set it,
+because they are read after it is known.
+
+A run mode has only ASCII letters, digits, `-` and `_`, and is not `default` or `local`. Loading
+fails if it is anything else, such as blank, or if it has no file. A root struct with
+`#[serde(deny_unknown_fields)]` needs a field for it.
 
 Every program reads `RUN_MODE`. To read another variable instead, tie that one to the key:
 `.env_var("APP_MODE", "run_mode")`.

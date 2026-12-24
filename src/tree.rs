@@ -12,7 +12,11 @@ use std::{
 
 use toml::value::Datetime;
 
-use crate::{Error, KeyPath, layer::text::Override, reference::Template};
+use crate::{
+    Error, KeyPath,
+    layer::text::{EXPECTED, Override},
+    reference::Template,
+};
 
 /// Where a configuration value was written.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -165,6 +169,16 @@ impl<S> Node<S> {
         }
     }
 
+    /// The error for a `path` that would lead into this value, with `rest` left over, if this is
+    /// plain text.
+    pub fn not_a_collection(&self, path: &KeyPath, rest: &[String]) -> Option<Error> {
+        self.plain_text().map(|_| Error::Mismatch {
+            key: path.without(rest),
+            origin: self.place.origin.clone(),
+            message: EXPECTED.to_owned(),
+        })
+    }
+
     /// Where the key of this value is written.
     pub fn key_place(&self) -> &Place {
         self.reference.as_ref().unwrap_or(&self.place)
@@ -213,8 +227,7 @@ impl<S> Node<S> {
         rest.is_empty().then_some(node)
     }
 
-    /// Follows `path` as far as it leads. Returns the value there and what is left of the path.
-    /// Every value that it goes through counts as read.
+    /// Does what [`walk`](Self::walk) does, and counts every value that it goes through as read.
     pub fn follow<'p>(&self, path: &'p [String]) -> (&Self, &'p [String]) {
         self.walk(path, |node| {
             node.read();
@@ -274,9 +287,17 @@ fn index(segment: &str) -> Option<usize> {
 }
 
 impl Node<Template> {
+    /// The string that this value is, if it is one.
+    pub const fn template(&self) -> Option<&Template> {
+        match &self.value {
+            Value::String(template) => Some(template),
+            _ => None,
+        }
+    }
+
     /// The target of every reference inside this value.
     pub fn references(&self) -> Vec<KeyPath> {
-        if let Value::String(template) = &self.value {
+        if let Some(template) = self.template() {
             return template.references();
         }
         let children = self.children().into_iter();
@@ -289,11 +310,7 @@ impl Node<Template> {
         let mut passed = BTreeSet::new();
         loop {
             let (node, rest) = self.walk(path.segments(), |_| {});
-            let target = match &node.value {
-                Value::String(template) => template.as_reference(),
-                _ => None,
-            };
-            let Some(target) = target else {
+            let Some(target) = node.template().and_then(Template::as_reference) else {
                 return rest.is_empty().then_some(&node.value);
             };
             let next = target.segments().iter().chain(rest).cloned().collect();

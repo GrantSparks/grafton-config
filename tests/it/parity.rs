@@ -9,7 +9,7 @@ use toml::{
     value::{Date, Datetime},
 };
 
-use crate::support::files;
+use crate::support::load_with;
 
 const DATES: &[&str] = &["2024-01-02", "03:04:05", "2024-01-02T03:04:05Z"];
 
@@ -119,9 +119,7 @@ struct Cases {
 }
 
 fn load(value: &str, variables: &[(&str, &str)]) -> Option<Config> {
-    let files = files(&[("default.toml", &format!("v = {value}"))]);
-    let loader = files.loader().env_prefix("APP");
-    loader.env(variables.iter().copied()).load().ok()
+    load_with(&format!("v = {value}"), variables.iter().copied()).ok()
 }
 
 /// Reads every case as `T`. The ones in `differ` are read differently on purpose.

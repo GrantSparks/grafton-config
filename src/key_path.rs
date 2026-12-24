@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use crate::Error;
+
 /// The location of a value: table keys and array indexes, outermost first.
 ///
 /// A key made of ASCII letters, digits, `-` and `_` is written bare. Any other key is quoted, as in
@@ -36,6 +38,13 @@ impl KeyPath {
         }
     }
 
+    /// Reads a whole path that the program gives.
+    pub(crate) fn from_program(text: &str) -> Result<Self, Error> {
+        Self::parse(text).ok_or_else(|| Error::InvalidKey {
+            text: text.to_owned(),
+        })
+    }
+
     /// Reads a path from the start of `text` and returns what follows it.
     pub(crate) fn parse_prefix(text: &str) -> Option<(Self, &str)> {
         let mut segments = Vec::new();
@@ -57,11 +66,16 @@ fn parse_segment(text: &str) -> Option<(&str, &str)> {
             return quoted.split_once(quote);
         }
     }
-    let end = text.find(|c| !is_bare(c)).unwrap_or(text.len());
+    let end = text.find(|c| !is_bare_char(c)).unwrap_or(text.len());
     (end > 0).then(|| text.split_at(end))
 }
 
-pub const fn is_bare(c: char) -> bool {
+/// Whether `text` is a key that needs no quotes.
+pub fn is_bare(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(is_bare_char)
+}
+
+const fn is_bare_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '-' | '_')
 }
 
@@ -77,7 +91,7 @@ impl fmt::Display for KeyPath {
             if index > 0 {
                 f.write_str(".")?;
             }
-            if !segment.is_empty() && segment.chars().all(is_bare) {
+            if is_bare(segment) {
                 f.write_str(segment)?;
             } else {
                 let quote = if segment.contains('"') { '\'' } else { '"' };

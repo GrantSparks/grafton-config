@@ -6,7 +6,7 @@ use grafton_config::{Error, Loader};
 use serde::{Deserialize, de::DeserializeOwned};
 use toml::{Table, Value, value::Datetime};
 
-use crate::support::files;
+use crate::support::{NOT_TOML, files, load_with};
 
 #[derive(Debug, Default, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -38,12 +38,7 @@ const DEFAULT: &str =
 fn load<K: Into<OsString>, V: Into<OsString>>(
     variables: impl IntoIterator<Item = (K, V)>,
 ) -> Result<App, Error> {
-    files(&[("default.toml", DEFAULT)])
-        .loader()
-        .env_prefix("APP")
-        .env(variables)
-        .load()?
-        .extract()
+    load_with(DEFAULT, variables)?.extract()
 }
 
 /// Reads `key` from a `default.toml` and variables with the prefix `APP`.
@@ -52,12 +47,7 @@ fn read<T: DeserializeOwned>(
     variables: &[(&str, &str)],
     key: &str,
 ) -> Result<T, Error> {
-    files(&[("default.toml", default)])
-        .loader()
-        .env_prefix("APP")
-        .env(variables.iter().copied())
-        .load()?
-        .extract_at(key)
+    load_with(default, variables.iter().copied())?.extract_at(key)
 }
 
 #[test]
@@ -116,7 +106,7 @@ fn a_variable_can_hold_a_variant_or_a_date() {
         read::<Server>("", &[("APP_SERVER", "2024-01-02")], "server")
             .unwrap_err()
             .to_string(),
-        r#"environment variable APP_SERVER: `server`: expected a TOML array such as ["a", "b"] or table such as { a = 1 }"#
+        format!("environment variable APP_SERVER: `server`: {NOT_TOML}")
     );
 }
 
@@ -233,7 +223,6 @@ fn text_is_kept_exactly() {
 #[test]
 fn mistakes_name_the_variable() {
     let known = "expected one of `port`, `debug`, `ratio`, `ips`, `limits`";
-    let toml = r#"expected a TOML array such as ["a", "b"] or table such as { a = 1 }"#;
     for (variables, expected) in [
         (
             vec![("APP_SERVER__PORT", "hunter2")],
@@ -257,12 +246,12 @@ fn mistakes_name_the_variable() {
         ),
         (
             vec![("APP_SERVER__LIMITS", "hunter2")],
-            &format!("APP_SERVER__LIMITS: `server.limits`: {toml}"),
+            &format!("APP_SERVER__LIMITS: `server.limits`: {NOT_TOML}"),
         ),
         // `summary` refers to the first item.
         (
             vec![("APP_SERVER__IPS", "a,b")],
-            &format!("APP_SERVER__IPS: `server.ips`: {toml}"),
+            &format!("APP_SERVER__IPS: `server.ips`: {NOT_TOML}"),
         ),
         (
             vec![("APP_SERVER__PROT", "1")],

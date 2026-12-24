@@ -1,8 +1,8 @@
 //! A temporary configuration directory that ignores the real environment.
 
-use std::{fs, path::Path};
+use std::{ffi::OsString, fs, path::Path};
 
-use grafton_config::{Error, Loader};
+use grafton_config::{Config, Error, Loader};
 use serde::de::DeserializeOwned;
 use tempfile::TempDir;
 
@@ -26,11 +26,28 @@ impl Files {
     }
 }
 
-pub fn extract<T: DeserializeOwned>(default: &str) -> Result<T, Error> {
+/// What is said about text that should have been an array or a table.
+pub const NOT_TOML: &str = r#"expected a TOML array such as ["a", "b"] or table such as { a = 1 }"#;
+
+/// Loads `default` as the only file.
+pub fn load(default: &str) -> Result<Config, Error> {
+    files(&[("default.toml", default)]).loader().load()
+}
+
+/// Loads `default` as the only file, and variables with the prefix `APP`.
+pub fn load_with<K: Into<OsString>, V: Into<OsString>>(
+    default: &str,
+    variables: impl IntoIterator<Item = (K, V)>,
+) -> Result<Config, Error> {
     files(&[("default.toml", default)])
         .loader()
-        .load()?
-        .extract()
+        .env_prefix("APP")
+        .env(variables)
+        .load()
+}
+
+pub fn extract<T: DeserializeOwned>(default: &str) -> Result<T, Error> {
+    load(default)?.extract()
 }
 
 /// The error as text, with the temporary directory removed.

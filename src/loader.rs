@@ -8,26 +8,20 @@ use crate::{
         text::Override,
     },
     reference::{Template, resolve},
-    tree::{Node, Value},
+    tree::Node,
 };
 
 const RUN_MODE_KEY: &str = "run_mode";
 const RUN_MODE_VARIABLE: &str = "RUN_MODE";
 
+// The files that every run mode reads. No run mode can have one of these names.
+pub const DEFAULT: &str = "default";
+pub const LOCAL: &str = "local";
+
 /// Loads a directory of TOML files, and optionally environment variables, into a [`Config`].
 ///
-/// Layers, where each overrides the ones before it:
-///
-/// 1. `default.toml`, which must exist
-/// 2. `{run_mode}.toml`, if a run mode is selected, in which case it must exist
-/// 3. `local.toml`, if it exists
-/// 4. environment variables that [`env_prefix`](Self::env_prefix) or [`env_var`](Self::env_var)
-///    lets in
-/// 5. values that the program [`set`](Self::set)s, such as command-line flags
-///
-/// The run mode is the value at the key `run_mode`, from any of these except the second and third,
-/// which are read after it is known. Its variable is `RUN_MODE`, unless
-/// [`env_var`](Self::env_var) ties another one to that key.
+/// The crate documentation lists [the layers](crate#layers) in their order, and says where
+/// [the run mode](crate#the-run-mode) comes from.
 #[derive(Clone)]
 #[must_use]
 pub struct Loader {
@@ -50,9 +44,7 @@ impl Loader {
         }
     }
 
-    /// Selects a run mode, over any variable and `default.toml`.
-    ///
-    /// A run mode has only ASCII letters, digits, `-` and `_`, and is not `default` or `local`.
+    /// Selects a [run mode](crate#the-run-mode), over any variable and `default.toml`.
     pub fn run_mode(self, mode: impl Into<OsString>) -> Self {
         self.set(RUN_MODE_KEY, mode, "Loader::run_mode")
     }
@@ -139,7 +131,7 @@ impl Loader {
     pub fn load(&self) -> Result<Config, Error> {
         let mut overrides = self.overrides()?;
 
-        let path = self.path("default");
+        let path = self.path(DEFAULT);
         let mut tree = file::read(&path)?.ok_or(Error::MissingDefault { path })?;
         let mode_file = select_run_mode(&tree, &overrides)?.map(|(mode, origin)| {
             let path = self.path(mode);
@@ -150,7 +142,7 @@ impl Loader {
             })
         });
         let mode_file = mode_file.transpose()?;
-        let local_file = file::read(&self.path("local"))?;
+        let local_file = file::read(&self.path(LOCAL))?;
 
         let run_mode = run_mode_key();
         let mut dropped = Vec::new();
@@ -188,7 +180,7 @@ impl Loader {
     fn overrides(&self) -> Result<Vec<Override>, Error> {
         let names = self.env_vars.iter();
         let names: Result<Vec<_>, Error> = names
-            .map(|(name, key)| Ok((name.clone(), parse_key(key)?)))
+            .map(|(name, key)| Ok((name.clone(), KeyPath::from_program(key)?)))
             .collect();
         let mut names = names?;
         let run_mode = run_mode_key();
@@ -200,16 +192,11 @@ impl Loader {
         let variables = variables.unwrap_or_else(|| env::vars_os().collect());
         let mut overrides = environment::read(&names, self.env_prefix.as_deref(), &variables)?;
         for (key, text, origin) in &self.values {
-            overrides.push(Override::new(parse_key(key)?, text, origin.clone())?);
+            let key = KeyPath::from_program(key)?;
+            overrides.push(Override::new(key, text, origin.clone())?);
         }
         Ok(overrides)
     }
-}
-
-fn parse_key(key: &str) -> Result<KeyPath, Error> {
-    KeyPath::parse(key).ok_or_else(|| Error::InvalidKey {
-        text: key.to_owned(),
-    })
 }
 
 fn run_mode_key() -> KeyPath {
@@ -228,11 +215,7 @@ fn select_run_mode<'a>(
         return Ok(None);
     };
     let origin = &node.place.origin;
-    let mode = match &node.value {
-        Value::String(template) => template.as_literal(),
-        _ => None,
-    };
-    match mode {
+    match node.template().and_then(Template::as_literal) {
         Some(mode) if is_run_mode(mode) => Ok(Some((mode, origin))),
         _ => Err(Error::InvalidRunMode {
             origin: origin.clone(),
@@ -242,10 +225,10 @@ fn select_run_mode<'a>(
 
 fn is_run_mode(mode: &str) -> bool {
     // Some file systems ignore case.
-    let is_taken = ["", "default", "local"]
+    let is_taken = [DEFAULT, LOCAL]
         .iter()
         .any(|taken| mode.eq_ignore_ascii_case(taken));
-    !is_taken && mode.chars().all(key_path::is_bare)
+    !is_taken && key_path::is_bare(mode)
 }
 
 /// Leaves out the texts given to [`Loader::env`] and [`Loader::set`], because they may be secret.

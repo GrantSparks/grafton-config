@@ -1,6 +1,9 @@
-use std::{io, path::PathBuf};
+use std::{fmt, io, path::PathBuf};
 
-use crate::{KeyPath, Origin};
+use crate::{
+    KeyPath, Origin,
+    loader::{DEFAULT, LOCAL},
+};
 
 /// Why a configuration could not be loaded or read.
 ///
@@ -35,7 +38,7 @@ pub enum Error {
     },
     /// The run mode cannot name a file.
     #[error(
-        "{origin}: a run mode has only ASCII letters, digits, `-` and `_`, and is not `default` or `local`"
+        "{origin}: a run mode has only ASCII letters, digits, `-` and `_`, and is not `{DEFAULT}` or `{LOCAL}`"
     )]
     InvalidRunMode {
         /// What selected it.
@@ -43,7 +46,7 @@ pub enum Error {
     },
     /// `local.toml` or the file of a run mode sets `run_mode`.
     #[error(
-        "{origin}: `run_mode` belongs in default.toml, because it decides which files are read"
+        "{origin}: `run_mode` belongs in {DEFAULT}.toml, because it decides which files are read"
     )]
     MisplacedRunMode {
         /// Where it is set.
@@ -78,7 +81,7 @@ pub enum Error {
         origin: Origin,
     },
     /// References form a loop.
-    #[error("{origin}: references form a loop: {}", display_chain(chain))]
+    #[error("{origin}: references form a loop: {}", quoted(chain, " -> "))]
     ReferenceCycle {
         /// The keys in the loop, ending with the first one again.
         chain: Vec<KeyPath>,
@@ -129,9 +132,10 @@ pub enum Error {
     },
 }
 
-fn display_chain(chain: &[KeyPath]) -> String {
-    let keys: Vec<_> = chain.iter().map(|key| format!("`{key}`")).collect();
-    keys.join(" -> ")
+/// Lists `keys` in backticks.
+pub fn quoted(keys: impl IntoIterator<Item: fmt::Display>, separator: &str) -> String {
+    let keys: Vec<_> = keys.into_iter().map(|key| format!("`{key}`")).collect();
+    keys.join(separator)
 }
 
 fn display_key(key: &KeyPath) -> String {

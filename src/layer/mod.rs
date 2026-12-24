@@ -33,6 +33,12 @@ trait Source {
         }
     }
 
+    /// Reads the string or key at byte `offset`.
+    fn template(&self, offset: usize, text: &str) -> Result<Template, Error> {
+        self.string(text)
+            .map_err(|invalid| self.error(offset, invalid.to_string()))
+    }
+
     /// Reads a value that is inside `depth` tables and arrays.
     fn node(&self, value: Spanned<DeValue<'_>>, depth: usize) -> Result<Node<Template>, Error> {
         let offset = value.span().start;
@@ -47,10 +53,7 @@ trait Source {
             }
             DeValue::Float(value) => Value::float(value.as_str()).ok_or_else(out_of_range)?,
             DeValue::Datetime(value) => Value::Datetime(value),
-            DeValue::String(value) => {
-                let template = self.string(&value);
-                Value::String(template.map_err(|invalid| self.error(offset, invalid.to_string()))?)
-            }
+            DeValue::String(value) => Value::String(self.template(offset, &value)?),
             DeValue::Array(items) => {
                 let items = items.into_iter().map(|item| self.node(item, depth + 1));
                 Value::Array(items.collect::<Result<_, _>>()?)
@@ -67,8 +70,7 @@ trait Source {
 
     fn key(&self, key: &Spanned<Cow<'_, str>>) -> Result<String, Error> {
         let offset = key.span().start;
-        let template = self.string(key.get_ref());
-        let template = template.map_err(|invalid| self.error(offset, invalid.to_string()))?;
+        let template = self.template(offset, key.get_ref())?;
         let literal = template.as_literal().map(str::to_owned);
         literal.ok_or_else(|| self.error(offset, "a reference works in a value, not in a key"))
     }

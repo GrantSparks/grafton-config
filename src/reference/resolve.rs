@@ -5,10 +5,11 @@ use std::{
     vec,
 };
 
+use serde::de::Unexpected;
+
 use super::template::{Part, Template};
 use crate::{
-    Error, KeyPath,
-    layer::text::EXPECTED,
+    Error, KeyPath, de,
     tree::{Node, Value},
 };
 
@@ -39,14 +40,12 @@ struct Text<'t> {
 
 impl<'t> Text<'t> {
     fn new(node: &'t Node<Template>, path: &KeyPath) -> Option<Self> {
-        match &node.value {
-            Value::String(template) if template.as_literal().is_none() => Some(Self {
-                path: path.clone(),
-                template,
-                node,
-            }),
-            _ => None,
-        }
+        let template = node.template()?;
+        template.as_literal().is_none().then(|| Self {
+            path: path.clone(),
+            template,
+            node,
+        })
     }
 }
 
@@ -176,6 +175,10 @@ impl<'t> Resolver<'t> {
 
     /// Copies `node`, which is at `path`. Every string in it is done.
     fn copy(&self, node: &Node<Template>, path: &KeyPath) -> Node<String> {
+        let children = node.children().into_iter().map(|(key, child)| {
+            let copy = self.copy(child, &path.join(key.as_str()));
+            (key, copy)
+        });
         node.with_value(match &node.value {
             Value::Boolean(value) => Value::Boolean(*value),
             Value::Integer(value) => Value::Integer(*value),
@@ -185,35 +188,20 @@ impl<'t> Resolver<'t> {
                 Some(text) => Value::String(text.to_owned()),
                 None => return self.done[path].clone(),
             },
-            Value::Array(items) => {
-                let items = items.iter().enumerate();
-                let copy =
-                    |(index, item): (usize, _)| self.copy(item, &path.join(index.to_string()));
-                Value::Array(items.map(copy).collect())
-            }
-            Value::Table(entries) => {
-                let entries = entries.iter();
-                let copy = |(key, node)| (String::clone(key), self.copy(node, &path.join(key)));
-                Value::Table(entries.map(copy).collect())
-            }
+            Value::Array(_) => Value::Array(children.map(|(_, copy)| copy).collect()),
+            Value::Table(_) => Value::Table(children.collect()),
         })
     }
 }
 
 /// The error for a reference whose path ends at `node`, with `rest` left over.
 fn dead_end<S>(target: &KeyPath, text: &Text<'_>, node: &Node<S>, rest: &[String]) -> Error {
-    match node.plain_text() {
-        Some(_) => Error::Mismatch {
-            key: target.without(rest),
-            origin: node.place.origin.clone(),
-            message: EXPECTED.to_owned(),
-        },
-        None => Error::UndefinedReference {
+    node.not_a_collection(target, rest)
+        .unwrap_or_else(|| Error::UndefinedReference {
             key: text.path.clone(),
             target: target.clone(),
             origin: text.node.place.origin.clone(),
-        },
-    }
+        })
 }
 
 /// The error if the last string in `waiting` needs `text`, which is waiting too.
@@ -238,7 +226,7 @@ fn as_text(node: Node<String>) -> Result<String, &'static str> {
         // `Debug` keeps the point in whole numbers such as `1.0`.
         Value::Float(value) => Ok(format!("{value:?}")),
         Value::Datetime(value) => Ok(value.to_string()),
-        Value::Array(_) => Err("an array"),
-        Value::Table(_) => Err("a table"),
+        Value::Array(_) => Err(de::kind(&Unexpected::Seq)),
+        Value::Table(_) => Err(de::kind(&Unexpected::Map)),
     }
 }

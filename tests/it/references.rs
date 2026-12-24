@@ -6,7 +6,7 @@ use grafton_config::{Error, Loader};
 use serde::Deserialize;
 use toml::{Value, value::Datetime};
 
-use crate::support::{extract, files, message};
+use crate::support::{NOT_TOML, extract, files, load_with, message};
 
 type Values = BTreeMap<String, Value>;
 
@@ -117,14 +117,8 @@ fn references_reach_through_references() {
 #[test]
 fn references_reach_into_variables() {
     let load = |hosts: &str| {
-        files(&[(
-            "default.toml",
-            "first = '${hosts.0}'\nall = 'all of ${hosts}'",
-        )])
-        .loader()
-        .env_prefix("APP")
-        .env([("APP_HOSTS", hosts)])
-        .load()
+        let default = "first = '${hosts.0}'\nall = 'all of ${hosts}'";
+        load_with(default, [("APP_HOSTS", hosts)])
     };
     let config = load("['a', 'b']").unwrap();
     let text = |key| config.extract_at::<String>(key).unwrap();
@@ -133,7 +127,7 @@ fn references_reach_into_variables() {
     assert_eq!(text("all"), "all of ['a', 'b']");
     assert_eq!(
         load("a, b").unwrap_err().to_string(),
-        r#"environment variable APP_HOSTS: `hosts`: expected a TOML array such as ["a", "b"] or table such as { a = 1 }"#
+        format!("environment variable APP_HOSTS: `hosts`: {NOT_TOML}")
     );
 }
 
@@ -147,12 +141,7 @@ fn the_text_of_a_variable_is_inserted_exactly() {
         ("'x'", "[1, { a = 2 }]"),
     ] {
         let default = format!("v = {default}\nall = 'v=${{v}}'");
-        let config = files(&[("default.toml", &default)])
-            .loader()
-            .env_prefix("APP")
-            .env([("APP_V", text)])
-            .load()
-            .unwrap();
+        let config = load_with(&default, [("APP_V", text)]).unwrap();
         let all: String = config.extract_at("all").unwrap();
         assert_eq!(all, format!("v={text}"));
         // That used all of it.
