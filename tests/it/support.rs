@@ -1,6 +1,6 @@
 //! A temporary configuration directory that ignores the real environment.
 
-use std::{ffi::OsString, fs, path::Path};
+use std::{ffi::OsString, fs, path::Path, sync::mpsc, thread, time::Duration};
 
 use grafton_config::{Config, Error, Loader};
 use serde::de::DeserializeOwned;
@@ -48,6 +48,17 @@ pub fn load_with<K: Into<OsString>, V: Into<OsString>>(
 
 pub fn extract<T: DeserializeOwned>(default: &str) -> Result<T, Error> {
     load(default)?.extract()
+}
+
+/// Runs `test`, and fails if that takes too long, so that a mistake cannot make it run forever.
+pub fn in_time(test: impl FnOnce() + Send + 'static) {
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        test();
+        sender.send(())
+    });
+    let done = receiver.recv_timeout(Duration::from_secs(5));
+    done.expect("the test passes in time");
 }
 
 /// The error as text, with the temporary directory removed.

@@ -1,6 +1,6 @@
 //! Reading a configuration into Rust types.
 
-use std::{collections::BTreeMap, net::IpAddr, time::Duration};
+use std::{collections::BTreeMap, net::IpAddr, thread, time::Duration};
 
 use grafton_config::{Config, Error, Loader};
 use secrecy::{ExposeSecret as _, SecretString};
@@ -372,6 +372,21 @@ fn unused_keys_are_found_behind_references() {
             "local.toml:1:8: `prot`",
         ),
         ("a = '${b.x}'\nb = '${t}'\n[t]\nx = 1", "", vec!["a"], ""),
+        // Reading a copy reads the original.
+        ("a = 1\nb = '${a}'", "", vec!["b"], ""),
+        // So does referring to it, also by a path that leads into another copy.
+        (
+            "a = '${z}'\nb = '${a}'\nz = 1",
+            "",
+            vec![],
+            "default.toml:2:5: `b`",
+        ),
+        (
+            "r = '${t}'\nw = '${r.x}'\nz = 1\n[t]\nx = '${z}'",
+            "",
+            vec![],
+            "default.toml:2:5: `w`",
+        ),
         // Of several mistakes, the first is reported.
         ("a = 1\nb = 2", "", vec![], "default.toml:1:5: `a`"),
         (
@@ -481,9 +496,30 @@ fn debug_output_has_no_values() {
 }
 
 #[test]
+fn debug_output_lists_a_copy_as_one_entry() {
+    let config = load("a = { x = [1, 2] }\nb = '${a}'\nc = ['${a.x}']").unwrap();
+    let text = format!("{config:?}");
+    let keys: Vec<_> = text.split('"').skip(1).step_by(4).collect();
+    assert_eq!(keys, ["a.x.0", "a.x.1", "b", "c.0"], "{text}");
+}
+
+#[test]
 fn threads_can_share_everything() {
     const fn check<T: Send + Sync + 'static>() {}
     check::<Loader>();
     check::<Config>();
     check::<Error>();
+}
+
+#[test]
+fn clones_share_what_was_read() {
+    let config = load("a = { n = [1] }\nb = '${a}'\nc = '${b.n}'\nd = 2").unwrap();
+    config.deny_unused().unwrap_err();
+    thread::scope(|scope| {
+        for key in ["a", "b", "c", "d"] {
+            let clone = config.clone();
+            scope.spawn(move || clone.extract_at::<Value>(key).unwrap());
+        }
+    });
+    config.deny_unused().unwrap();
 }

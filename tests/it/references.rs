@@ -6,7 +6,7 @@ use grafton_config::{Error, Loader};
 use serde::Deserialize;
 use toml::{Value, value::Datetime};
 
-use crate::support::{NOT_TOML, extract, files, load_with, message};
+use crate::support::{NOT_TOML, extract, files, in_time, load, load_with, message};
 
 type Values = BTreeMap<String, Value>;
 
@@ -249,15 +249,148 @@ fn loops_are_reported_without_their_values() {
 }
 
 #[test]
-fn long_chains_and_fan_out_resolve() {
-    let mut chain = String::from("k5000 = 'x'\n");
-    let mut fan = String::from("k0 = 'x'\n");
-    for i in 1..=5000 {
-        writeln!(chain, "k{} = '${{k{}}}'", i - 1, i).unwrap();
+fn a_loop_starts_with_a_reference_and_names_its_tables() {
+    for (config, position, chain) in [
+        ("a = '${b}'\nb = '${a}'", "1:5", "`a` -> `b` -> `a`"),
+        ("[s]\nx = '${s}'", "2:5", "`s.x` -> `s` -> `s.x`"),
+        ("a = ['${a}']", "1:6", "`a.0` -> `a` -> `a.0`"),
+        ("a = ['${a.0}']", "1:6", "`a.0` -> `a.0`"),
+        (
+            "a = '${b.x}'\nb = '${c}'\n[c]\nx = '${a}'",
+            "1:5",
+            "`a` -> `b` -> `c` -> `c.x` -> `a`",
+        ),
+        // Here a table leads back into the loop, and not a reference.
+        (
+            "a = '${s.y}'\n[s]\ny = { z = '${s}' }",
+            "3:11",
+            "`s.y.z` -> `s` -> `s.y` -> `s.y.z`",
+        ),
+    ] {
+        assert_eq!(
+            message(load(config)),
+            format!("default.toml:{position}: references form a loop: {chain}")
+        );
     }
-    for i in 1..=20 {
-        writeln!(fan, "k{i} = '${{k{0}}}${{k{0}}}'", i - 1).unwrap();
+}
+
+/// What is said about a value when too much leads to it.
+const TOO_DEEP: &str = "is in a chain of more than 100 tables, arrays and references";
+
+/// A file with a chain of `links` values and then `last`. Each of them is written as `link`, in
+/// which `NEXT` is the key of the next one. The keys are in the order of the chain or `backwards`.
+fn chain(link: &str, links: usize, last: &str, backwards: bool) -> String {
+    let key = |i: usize| format!("k{:03}", if backwards { links - i } else { i });
+    let mut config = format!("{} = {last}\n", key(links));
+    for i in 0..links {
+        let link = link.replace("NEXT", &key(i + 1));
+        writeln!(config, "{} = {link}", key(i)).unwrap();
     }
-    assert_eq!(text(&chain, "k0"), "x");
-    assert_eq!(text(&fan, "k20").len(), 1 << 20);
+    config
+}
+
+#[test]
+fn references_count_towards_the_nesting_limit() {
+    let path = vec!["a"; 70].join(".");
+    let mut config = String::from("[k12]\n");
+    for i in 0..12 {
+        writeln!(config, "[k{i}.{path}]\nnext = '${{k{}}}'", i + 1).unwrap();
+    }
+    assert_eq!(
+        message(extract::<Values>(&config)),
+        format!("default.toml:4:59: `k1{}` {TOO_DEEP}", ".a".repeat(28))
+    );
+}
+
+#[test]
+fn a_loop_at_the_limit_is_still_a_loop() {
+    // With one more value, this would be too deep.
+    let error = message(load(&chain("'${NEXT}'", 99, "'${k000}'", false)));
+    let start = "default.toml:2:8: references form a loop: `k000` -> `k001` -> ";
+    assert!(error.starts_with(start), "{error}");
+    // What `s.a` leads to fits once, but would not fit again after going round.
+    let config = chain("'${NEXT}'", 96, "1", false) + "[s]\na = '${k000}'\n";
+    load(&config).unwrap();
+    assert_eq!(
+        message(load(&(config + "x = '${s}'"))),
+        "default.toml:100:5: references form a loop: `s.x` -> `s` -> `s.x`"
+    );
+}
+
+#[test]
+fn what_leads_to_a_value_has_a_limit() {
+    // How often each of these fits. A table or an array and the reference in it are two steps.
+    for (link, most) in [
+        ("'${NEXT}'", 99),
+        ("'x ${NEXT}'", 99),
+        // What is deepest counts, and not what comes last.
+        ("'${NEXT} ${low}'", 98),
+        ("{ n = '${NEXT}' }", 49),
+        ("['${NEXT}']", 49),
+        ("[[[['${NEXT}']]]]", 19),
+    ] {
+        let load = |links, backwards| {
+            load(&(chain(link, links, "1", backwards) + "low = '${lowest}'\nlowest = 1"))
+        };
+        // Values are resolved in the order of their keys, so a target comes after what refers to it
+        // or before.
+        for backwards in [false, true] {
+            let config = load(most, backwards).unwrap();
+            // All of these go to the bottom of the tree, on the small stack that a test has.
+            let clone = config.clone();
+            drop(config);
+            clone.extract::<Value>().unwrap();
+            clone.deny_unused().unwrap();
+            let _ = format!("{clone:?}");
+
+            let error = message(load(most + 1, backwards));
+            assert!(error.ends_with(TOO_DEEP), "{link}: {error}");
+        }
+    }
+}
+
+#[test]
+fn a_target_counts_with_everything_inside_it() {
+    let arrays = |n: usize, value: &str| format!("{}{value}{}", "[".repeat(n), "]".repeat(n));
+    for (outer, inner) in [("a", "b"), ("b", "a")] {
+        let load = |depth: usize| {
+            let reference = arrays(60, &format!("'${{{inner}}}'"));
+            // What comes last in the target is not what is deepest.
+            let target = format!("[{}, 1]", arrays(depth - 1, "1"));
+            load(&format!("{outer} = {reference}\n{inner} = {target}"))
+        };
+        load(38).unwrap();
+        let error = message(load(39));
+        assert!(error.ends_with(TOO_DEEP), "{error}");
+    }
+}
+
+#[test]
+fn every_target_is_resolved_once() {
+    in_time(|| {
+        for (link, last) in [
+            // Written out, the first of these has 2^45 items.
+            ("['${NEXT}', '${NEXT}']", "1"),
+            ("{ a = '${NEXT}', b = '${NEXT}' }", "1"),
+            // And this one has nothing in it, 2^45 times.
+            ("'${NEXT}${NEXT}'", "''"),
+        ] {
+            let default = chain(link, 45, last, false) + "top = '${k000}'";
+            let files = files(&[("default.toml", &default), ("local.toml", "top = 1")]);
+            let config = files.loader().load().unwrap();
+            let clone = config.clone();
+            drop(config);
+            let _ = format!("{clone:?}");
+            clone.deny_unused().unwrap_err();
+            // The chain counts as read, because the reference to it has been replaced.
+            assert_eq!(clone.extract_at::<u8>("top").unwrap(), 1);
+            clone.deny_unused().unwrap();
+        }
+    });
+}
+
+#[test]
+fn text_has_everything_that_is_put_into_it() {
+    let config = chain("'${NEXT}${NEXT}'", 20, "'x'", false);
+    assert_eq!(text(&config, "k000").len(), 1 << 20);
 }

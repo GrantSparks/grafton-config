@@ -1,9 +1,10 @@
 //! The untyped configuration tree. Every value remembers where it was written.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    collections::{BTreeMap, BTreeSet, HashSet, btree_map::Entry},
     fmt,
     path::Path,
+    ptr,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -92,8 +93,10 @@ pub enum Value<S> {
     Float(f64),
     Datetime(Datetime),
     String(S),
-    Array(Vec<Node<S>>),
-    Table(Table<S>),
+    /// Copies share the items.
+    Array(Arc<[Node<S>]>),
+    /// Copies share the entries.
+    Table(Arc<Table<S>>),
 }
 
 impl<S> Value<S> {
@@ -155,9 +158,14 @@ impl<S> Node<S> {
 
     /// Counts this value and everything inside it as read.
     pub fn read_all(&self) {
-        self.read();
-        for (_, node) in self.children() {
-            node.read_all();
+        // Copies share what is inside them, and that can lead to the same value in countless ways.
+        let mut visited = HashSet::new();
+        let mut nodes = vec![self];
+        while let Some(node) = nodes.pop() {
+            if visited.insert(ptr::from_ref(node)) {
+                node.read();
+                nodes.extend(node.children().into_iter().map(|(_, child)| child));
+            }
         }
     }
 
@@ -209,6 +217,28 @@ impl<S> Node<S> {
         }
     }
 
+    /// What [`children`](Self::children) returns, except that a copy has none, because the original
+    /// has everything that is in it.
+    pub fn own_children(&self) -> Vec<(String, &Self)> {
+        match self.reference {
+            Some(_) => Vec::new(),
+            None => self.children(),
+        }
+    }
+
+    /// The path to `node`, which is this value or one inside it.
+    pub fn path_to(&self, node: &Self) -> Option<KeyPath> {
+        let mut nodes = vec![(KeyPath::default(), self)];
+        while let Some((path, other)) = nodes.pop() {
+            if ptr::eq(other, node) {
+                return Some(path);
+            }
+            let children = other.children().into_iter();
+            nodes.extend(children.map(|(key, child)| (path.join(key), child)));
+        }
+        None
+    }
+
     /// Follows `path` as far as it leads. Returns the value there and what is left of the path.
     fn walk<'p>(&self, path: &'p [String], pass: impl Fn(&Self)) -> (&Self, &'p [String]) {
         let (mut node, mut rest) = (self, path);
@@ -242,9 +272,7 @@ impl<S> Node<S> {
         let mut read = place.is_marked();
         let mut refers = self.reference.is_some();
         let mut first: Option<Unused<'_>> = None;
-        // The original has everything that is in a copy.
-        let children = if refers { Vec::new() } else { self.children() };
-        for (key, node) in children {
+        for (key, node) in self.own_children() {
             let Some(mut unused) = node.first_unused() else {
                 read = true;
                 continue;
@@ -295,6 +323,12 @@ impl Node<Template> {
         }
     }
 
+    /// Whether this is a string with references.
+    pub fn refers(&self) -> bool {
+        let template = self.template();
+        template.is_some_and(|template| template.as_literal().is_none())
+    }
+
     /// The target of every reference inside this value.
     pub fn references(&self) -> Vec<KeyPath> {
         if let Some(template) = self.template() {
@@ -334,7 +368,8 @@ impl Node<Template> {
                 },
             ) => {
                 self.text = text;
-                for (key, node) in over {
+                let entries = Arc::make_mut(entries);
+                for (key, node) in Arc::unwrap_or_clone(over) {
                     match entries.entry(key) {
                         Entry::Occupied(mut entry) => entry.get_mut().merge(node, dropped),
                         Entry::Vacant(entry) => {
@@ -370,18 +405,20 @@ impl Node<Template> {
         self.text = None;
         match &mut self.value {
             Value::Table(entries) => {
+                let entries = Arc::make_mut(entries);
                 if let Some(node) = entries.get_mut(segment) {
                     return node.set(rest, over, dropped);
                 }
                 let node = rest.iter().rev().fold(over, |node, key| {
                     let origin = node.place.origin.clone();
-                    Self::new(Value::Table(Table::from([(key.clone(), node)])), origin)
+                    let entries = Table::from([(key.clone(), node)]);
+                    Self::new(Value::Table(Arc::new(entries)), origin)
                 });
                 entries.insert(segment.clone(), node);
                 Ok(())
             }
             Value::Array(items) => index(segment)
-                .and_then(|index| items.get_mut(index))
+                .and_then(|index| Arc::make_mut(items).get_mut(index))
                 .ok_or("is an item that the array does not have")?
                 .set(rest, over, dropped),
             _ => Err("is inside a value that is not a table"),

@@ -2,6 +2,7 @@ use std::{fmt, io, path::PathBuf};
 
 use crate::{
     KeyPath, Origin,
+    layer::MAX_DEPTH,
     loader::{DEFAULT, LOCAL},
 };
 
@@ -83,9 +84,20 @@ pub enum Error {
     /// References form a loop.
     #[error("{origin}: references form a loop: {}", quoted(chain, " -> "))]
     ReferenceCycle {
-        /// The keys in the loop, ending with the first one again.
+        /// The keys in the loop, with the tables and arrays that it goes through. It starts with a
+        /// reference, and ends with the same one again.
         chain: Vec<KeyPath>,
         /// Where the first key is written.
+        origin: Origin,
+    },
+    /// Too many tables, arrays and references lead to a value.
+    #[error(
+        "{origin}: `{key}` is in a chain of more than {MAX_DEPTH} tables, arrays and references"
+    )]
+    TooDeep {
+        /// The value that is past the limit, or one that leads past it.
+        key: KeyPath,
+        /// Where it is written.
         origin: Origin,
     },
     /// A table or an array is used inside text.

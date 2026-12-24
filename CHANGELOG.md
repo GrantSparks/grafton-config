@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- At most 100 tables, arrays and references can lead to a value. Until now references did not count,
+  so a chain of them could have any length. If one leads past the limit, the error is the new
+  `Error::TooDeep`.
+- The error for a loop also names the tables and arrays that it goes through: `s.x` -> `s` -> `s.x`
+  and not `s.x` -> `s.x`.
+- When a configuration has several mistakes, a different one can be reported first.
+- The `Debug` output of a `Config` lists a copied table or array as one entry.
+- A reference to a table or an array shares its contents instead of copying them, and so does a
+  clone of a `Config`.
+
+### Fixed
+
+- A file of 2 KB could overflow the stack, which ends the process, and one of 520 bytes could take
+  2 GiB of memory. Both had references to tables or arrays that refer to others in turn.
+
 ## [0.3.0] - 2026-12-24
 
 A rewrite. It merges every layer first, then resolves references, and fills in Rust types last.

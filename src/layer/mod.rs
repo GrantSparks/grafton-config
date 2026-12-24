@@ -4,7 +4,7 @@ pub mod environment;
 pub mod file;
 pub mod text;
 
-use std::borrow::Cow;
+use std::{borrow::Cow, sync::Arc};
 
 use toml::{Spanned, de::DeValue};
 
@@ -14,9 +14,9 @@ use crate::{
     tree::{Node, Value},
 };
 
-/// How many tables and arrays can be inside each other. The limits of `toml` allow thousands, and
-/// each one takes some of the stack.
-const MAX_DEPTH: usize = 100;
+/// How many tables, arrays and references can lead to a value. Each one takes some of the stack,
+/// and the limits of `toml` allow thousands.
+pub const MAX_DEPTH: usize = 100;
 
 /// Text that TOML is parsed from.
 trait Source {
@@ -56,13 +56,13 @@ trait Source {
             DeValue::String(value) => Value::String(self.template(offset, &value)?),
             DeValue::Array(items) => {
                 let items = items.into_iter().map(|item| self.node(item, depth + 1));
-                Value::Array(items.collect::<Result<_, _>>()?)
+                Value::Array(items.collect::<Result<Vec<_>, _>>()?.into())
             }
             DeValue::Table(entries) => {
                 let entries = entries
                     .into_iter()
                     .map(|(key, item)| Ok((self.key(&key)?, self.node(item, depth + 1)?)));
-                Value::Table(entries.collect::<Result<_, Error>>()?)
+                Value::Table(Arc::new(entries.collect::<Result<_, Error>>()?))
             }
         };
         Ok(Node::new(value, self.origin(offset)))

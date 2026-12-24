@@ -126,6 +126,9 @@ A reference that is undefined, malformed or circular is an error, and so is one 
 reference to a table needs everything in that table, so a value inside the table cannot refer back
 through it.
 
+At most 100 tables, arrays and references can lead to a value, and the configuration itself is the
+first of them. So up to 99 references can follow each other.
+
 Overrides replace a reference like any other value. With `client = "${defaults}"`, a later
 `[client]` table does not combine with `defaults`, and a variable cannot set `client.name`.
 

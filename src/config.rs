@@ -65,11 +65,12 @@ fn read<T: DeserializeOwned>(node: &Node<String>, key: &KeyPath) -> Result<T, Er
     T::deserialize(node).map_err(|failure: Failure| failure.into_error(key, &node.place.origin))
 }
 
-/// Lists keys and where they were written. Values are left out because they may be secret.
+/// Lists keys and where they were written. Values are left out because they may be secret. A copy
+/// of a table or an array is one entry.
 impl fmt::Debug for Config {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fn collect(node: &Node<String>, path: &KeyPath, keys: &mut Vec<(String, String)>) {
-            let children = node.children();
+            let children = node.own_children();
             if children.is_empty() {
                 keys.push((path.to_string(), node.key_place().origin.to_string()));
             }
