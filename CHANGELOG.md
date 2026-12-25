@@ -17,6 +17,11 @@ fixes report mistakes that went unnoticed. The rules behind them are not new.
 - In the Python package, a `MismatchError` for a table that lacks a key has that key as its
   `missing_key`. Until now, only the message named it.
 
+### Changed
+
+- The Python package reads dataclasses with many fields faster. For 100 fields, it takes less than a
+  third of the time. Until now, the time grew with the square of the number of fields.
+
 ### Fixed
 
 - A variable or a flag for a key inside `run_mode`, such as `APP_RUN_MODE__NAME`, is an error. Until

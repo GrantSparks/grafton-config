@@ -21,6 +21,9 @@ SCALARS: Final[dict[object, Schema]] = {
     float: Schema.FLOAT,
 }
 
+Scope = tuple[dict[str, Any], dict[str, Any]]
+"""The names of a class, and those of its module."""
+
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class Model:
@@ -80,6 +83,7 @@ def _table(cls: type, path: str, classes: dict[type, Model | None]) -> Model:
     fields: dict[str, tuple[str, Model]] = {}
     schemas = []
     nullable = []
+    scopes = _scopes(cls)
     for field in dataclasses.fields(cls):
         if not field.init:
             continue
@@ -89,7 +93,7 @@ def _table(cls: type, path: str, classes: dict[type, Model | None]) -> Model:
             raise TypeError(f"{place}: the key in its metadata is not a string")
         if key in fields:
             raise TypeError(f"{place}: {fields[key][0]} has the key {key!r} too")
-        hint = _hint(cls, field, place)
+        hint = _hint(field, scopes[field], place)
         inner = _model(hint, place, classes)
         fields[key] = field.name, inner
         required = field.default is MISSING and field.default_factory is MISSING
@@ -110,22 +114,32 @@ def _table(cls: type, path: str, classes: dict[type, Model | None]) -> Model:
     return table
 
 
-def _hint(cls: type, field: dataclasses.Field[Any], path: str) -> Any:
+def _scopes(cls: type) -> dict[dataclasses.Field[Any], Scope]:
+    """What the names in the annotation of each field can mean.
+
+    That depends on the class that the annotation is written in. To look for it field by field would
+    go through all of the fields each time.
+    """
+    scopes: dict[dataclasses.Field[Any], Scope] = {}
+    for base in reversed(cls.__mro__):
+        if dataclasses.is_dataclass(base):
+            module = getattr(sys.modules.get(base.__module__), "__dict__", {})
+            scope = dict(vars(base)), module
+            for field in dataclasses.fields(base):
+                # A class also has the fields of its bases, which came first.
+                scopes.setdefault(field, scope)
+    return scopes
+
+
+def _hint(field: dataclasses.Field[Any], scope: Scope, path: str) -> Any:
     """Resolves the annotation of one field.
 
     Resolving all of them at once would also need those that are not read, which can have names that
     exist only for type checkers. An error would not say which one it is about, either.
     """
-    # Names belong to the class that the annotation is written in, and to the module of that class.
-    owner = next(
-        base
-        for base in reversed(cls.__mro__)
-        if dataclasses.is_dataclass(base) and field in dataclasses.fields(base)
-    )
-    names = getattr(sys.modules.get(owner.__module__), "__dict__", {})
     annotated = types.SimpleNamespace(__annotations__={field.name: field.type})
     try:
-        # As in `get_type_hints(owner)`, a name of the module hides one of the class.
-        return typing.get_type_hints(annotated, dict(vars(owner)), names)[field.name]
+        # As in `get_type_hints` for a class, a name of the module hides one of the class.
+        return typing.get_type_hints(annotated, *scope)[field.name]
     except Exception as error:
         raise TypeError(f"{path}: {error}") from error
