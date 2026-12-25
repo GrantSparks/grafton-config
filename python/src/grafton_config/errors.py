@@ -1,7 +1,10 @@
 """What can be wrong with a configuration.
 
 Messages name keys, positions and the run mode. They never show any other value from the
-configuration, because it may be secret, and neither do the fields of an error.
+configuration, because it may be secret, and neither do the fields of an error or its cause.
+
+A class that cannot be read is not one of these, but a `TypeError`. Neither is an exception from the
+constructor of a class. It is not changed, so it can show a value.
 """
 
 from dataclasses import dataclass

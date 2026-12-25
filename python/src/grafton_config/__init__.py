@@ -170,10 +170,14 @@ class Config:
         unless it has another one in `field(metadata={"grafton_config.key": "max-size"})`.
 
         If a key is not set, its field gets its default. Without a default, a field that can be
-        `None` is `None`, and any other is an error. A value that is set but wrong is always one.
+        `None` is `None`, and any other is an error. So is a `key` that is not set, and a value that
+        is set but wrong.
 
         Raises the same errors as `read`, and `TypeError` for a class that cannot be read. An
-        exception from the constructor of a class is not changed.
+        exception from the constructor of a class is not changed, so it can show a value.
+
+        The constructor of a class runs, and so does each annotation that is written as text. So
+        `cls` has to be a class that you trust.
         """
         model = _model.model(cls)
         value: _T = model.build(self._native.read(key, model.schema))

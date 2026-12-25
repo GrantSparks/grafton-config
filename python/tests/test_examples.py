@@ -49,8 +49,11 @@ def test_the_code_in_the_readme_works(tmp_path: Path, monkeypatch: pytest.Monkey
     default = (CONFIG / "default.toml").read_text(encoding="utf-8")
     assert ("toml", f"# config/default.toml\n{default}") in blocks
     program = tmp_path / "readme.py"
-    code = [text for language, text in blocks if language == "python"]
-    program.write_text("\n".join(code), encoding="utf-8")
     monkeypatch.chdir(CONFIG.parent)
     monkeypatch.delenv("RUN_MODE", raising=False)
-    runpy.run_path(str(program), run_name="__main__")
+    code = [text for language, text in blocks if language == "python"]
+    # The first block makes the `cfg` of the others. Each has to work before anything has read it.
+    start, _, _ = code[0].partition("assert")
+    for text in code:
+        program.write_text(start + text, encoding="utf-8")
+        runpy.run_path(str(program), run_name="__main__")

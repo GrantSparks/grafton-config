@@ -73,6 +73,7 @@ from dataclasses import dataclass, field
 class Server:
     host: str
     port: int
+    url: str
     tags: list[str] = field(default_factory=list)
 
 
@@ -94,23 +95,23 @@ only the keys that it needs, as in
 | `list[T]` | An array |
 | `dict[str, T]` | A table with any keys. They are sorted, and not in the order of the file |
 | A dataclass | A table with a key for each field |
-| `T \| None` | The same as `T` |
+| `T \| None` | The same as `T`. This is for a field whose key can be missing |
 
 - A key that is not set gives the default of its field. If there is none, a field that can be `None`
   is `None`, and any other is an error.
+- Only fields can be missing. If nothing is at the `key` that `extract` gets, that is an error.
 - A value that is set but wrong is always an error, and never replaced by the default.
 - `field(metadata={"grafton_config.key": "max-size"})` reads a field from another key than its name.
   This is a single key, so a dot in it has no meaning.
 - The constructor of the class makes the object, with `__post_init__` and everything else that it has.
-  Its exceptions come out of `extract` unchanged. A field with `init=False` is not read, and neither
-  is an `InitVar`, so that needs a default.
-- A class that cannot be read is a `TypeError`, which names the field. Examples are other types, a
-  class that contains itself, two fields with the same key, and an annotation with an undefined name.
+  A field with `init=False` is not read, and neither is an `InitVar`, so that needs a default.
+- An annotation that is written as text is evaluated, which can run code just as the constructor
+  does. So read only into classes that you trust.
 
 ## Mistakes
 
-Every error is a `ConfigError`. It names the key, and the file position, variable or flag that the
-value comes from:
+A mistake in the configuration is a `ConfigError`. It names the key, and the file position, variable
+or flag that the value comes from:
 
 ```python
 from grafton_config import ConfigError, errors
@@ -125,8 +126,15 @@ except ConfigError as error:
 ```
 
 `grafton_config.errors` has a class for each kind, with fields for what the message names: keys,
-positions and the run mode. No other value from the configuration is ever in an error, or in the
+positions and the run mode. No other value from the configuration is ever in such an error, or in the
 `repr` of a `Loader` or a `Config`, because it may be secret.
+
+Two other exceptions from `extract` are about the class, and not a `ConfigError`:
+
+- A class that cannot be read is a `TypeError`, which names the field. Examples are other types, a
+  class that contains itself, two fields with the same key, and an annotation with an undefined name.
+- An exception from the constructor of a class is not changed. It can show the values that the
+  constructor got, and so can a tool that adds local variables to its traceback.
 
 `deny_unused` raises an `UnusedError` for a key that nothing has read, which catches misspelled names.
 Call it after the last `read` and `extract`. `origin_at` says where a key comes from, and does not
