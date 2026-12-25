@@ -75,13 +75,9 @@ pub fn in_time(test: impl FnOnce() + Send + 'static) {
 
 /// The error as text, with the temporary directory removed.
 pub fn message<T>(result: Result<T, Error>) -> String {
-    short(&result.err().expect("an error").to_string())
-}
-
-/// `text` without the temporary directory in front of the name of a file.
-pub fn short(text: &str) -> String {
+    let text = result.err().expect("an error").to_string();
     match text.split_once(".toml:") {
         Some((path, rest)) => format!("{}.toml:{rest}", path.rsplit(['/', '\\']).next().unwrap()),
-        None => text.to_owned(),
+        None => text,
     }
 }

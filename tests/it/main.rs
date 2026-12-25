@@ -1,5 +1,6 @@
 //! Behaviour of the crate through its public API.
 
+mod cases;
 mod environment;
 mod extraction;
 mod layers;

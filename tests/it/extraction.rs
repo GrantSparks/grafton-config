@@ -10,7 +10,7 @@ use toml::{
     value::{Date, Datetime},
 };
 
-use crate::support::{NOT_TOML, extract, files, load, load_with, message};
+use crate::support::{extract, files, load, message};
 
 #[test]
 fn conversions_run_once_and_nothing_is_serialized() {
@@ -406,60 +406,6 @@ fn unused_keys_are_found_behind_references() {
             expected => assert_unused(config.deny_unused(), expected),
         }
     }
-}
-
-#[test]
-fn unused_keys_are_found_inside_variables() {
-    let unused = |keys: &[&str]| {
-        let config = load_with("", [("APP_SERVER", "{ port = 1, prot = 2 }")]).unwrap();
-        for key in keys {
-            config.extract_at::<String>(key).ok();
-        }
-        config.deny_unused()
-    };
-    let server = "environment variable APP_SERVER: `server`";
-    assert_unused(unused(&[]), server);
-    // A key that is not there has not been read.
-    assert_unused(unused(&["server.host"]), server);
-    assert_unused(
-        unused(&["server.port"]),
-        "environment variable APP_SERVER: `server.prot`",
-    );
-    // The whole text has been read.
-    unused(&["server"]).unwrap();
-}
-
-#[test]
-fn parts_can_be_read_separately() {
-    let config = load("[server]\nport = 1\n[other]\nname = 'n'").unwrap();
-    assert_eq!(
-        config
-            .extract_at::<BTreeMap<String, u16>>("server")
-            .unwrap()["port"],
-        1
-    );
-    assert_eq!(config.extract_at::<String>("other.name").unwrap(), "n");
-    assert_eq!(
-        config
-            .extract_at::<String>("other.nmae")
-            .unwrap_err()
-            .to_string(),
-        "`other.nmae` is not defined"
-    );
-    assert!(matches!(
-        config.extract_at::<String>("other."),
-        Err(Error::InvalidKey { .. })
-    ));
-    let files = files(&[("default.toml", "")]);
-    let config = files.loader().set("hosts", "a,b", "flag --hosts").load();
-    assert_eq!(
-        config
-            .unwrap()
-            .extract_at::<String>("hosts.0")
-            .unwrap_err()
-            .to_string(),
-        format!("flag --hosts: `hosts`: {NOT_TOML}")
-    );
 }
 
 #[test]

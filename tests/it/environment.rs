@@ -198,29 +198,6 @@ fn text_becomes_the_kind_of_value_that_it_replaces_in_a_file() {
 }
 
 #[test]
-fn text_is_kept_exactly() {
-    for secret in [
-        "12345",
-        "007",
-        "true",
-        "[1]",
-        "{}",
-        "a${b}$${c}",
-        " padded ",
-        "",
-    ] {
-        assert_eq!(load([("APP_PASSWORD", secret)]).unwrap().password, secret);
-        // Neither the kind of the old value nor what the text looks like matters.
-        for default in ["key = 5", "key = [5]", "key = 'x'", "[key]\na = 1"] {
-            let text: String = read(default, &[("APP_KEY", secret)], "key").unwrap();
-            assert_eq!(text, secret, "{default}");
-        }
-    }
-    let app = load([("APP_SERVER__IPS", "[' padded ', '${b}', '$${c}']")]).unwrap();
-    assert_eq!(app.server.ips, [" padded ", "${b}", "$${c}"]);
-}
-
-#[test]
 fn mistakes_name_the_variable() {
     let known = "expected one of `port`, `debug`, `ratio`, `ips`, `limits`";
     for (variables, expected) in [
@@ -364,70 +341,21 @@ fn the_real_environment_is_the_default() {
 }
 
 #[test]
-fn a_variable_can_have_any_name() {
-    let app = |variables: &[(&'static str, &'static str)]| {
-        files(&[("default.toml", DEFAULT)])
-            .loader()
-            .env_var("LEGACY_PORT", "server.port")
-            .env_var("PORT", "server.port")
-            .env_var("DB_PASS", "password")
-            .env(variables.iter().copied())
-            .load()
-            .and_then(|config| config.extract::<App>())
-    };
-    let port = |variables| app(variables).unwrap().server.port;
-    assert_eq!(app(&[("DB_PASS", "12345")]).unwrap().password, "12345");
-    assert_eq!(port(&[("PORT", "2")]), 2);
-    // The name listed first wins, whatever the other one says.
-    assert_eq!(port(&[("PORT", "x"), ("LEGACY_PORT", "3")]), 3);
-    assert_eq!(port(&[("APP_SERVER__PORT", "4"), ("OTHER", "x")]), 1);
-    // A blank variable is a value, not the absence of one.
-    assert_eq!(app(&[("DB_PASS", "")]).unwrap().password, "");
-    app(&[("PORT", "2"), ("LEGACY_PORT", "")]).unwrap_err();
-}
-
-#[test]
-fn a_variable_with_its_own_key_ignores_the_prefix() {
-    let app: App = files(&[("default.toml", DEFAULT)])
-        .loader()
-        .env_prefix("APP")
-        .env_var("APP_DB_PASS", "password")
-        .env([("APP_DB_PASS", "x"), ("APP_SERVER__PORT", "2")])
-        .load()
-        .unwrap()
-        .extract()
-        .unwrap();
-    assert_eq!((app.password.as_str(), app.server.port), ("x", 2));
-}
-
-#[test]
-fn the_program_has_the_last_word() {
-    let files = files(&[("default.toml", DEFAULT)]);
-    let loader = files
-        .loader()
-        .env_prefix("APP")
-        .env([("APP_SERVER__PORT", "2")]);
-    let app = |loader: Loader| loader.load()?.extract::<App>();
-    let set = |key: &str, text: &str| loader.clone().set(key, text, "flag --port");
-
-    let three = app(set("server.port", "3")).unwrap();
-    assert_eq!(three.server.port, 3);
-    assert!(three.summary.starts_with("3 "), "{}", three.summary);
-    // Unlike variables, calls have an order.
-    let four = set("server.port", "3").set("server", "{ port = 4 }", "flag --server");
-    assert_eq!(app(four).unwrap().server.port, 4);
-
-    let path = Path::new("a path");
-    let text = app(loader.clone().set("password", path, "flag --password"));
-    assert_eq!(text.unwrap().password, "a path");
-
-    assert_eq!(
-        app(set("server.port", "hunter2")).unwrap_err().to_string(),
-        "flag --port: `server.port`: expected u16, found a string"
-    );
-    for bad_key in [set("a..b", "1"), loader.clone().env_var("X", "a..b")] {
-        assert!(matches!(app(bad_key), Err(Error::InvalidKey { .. })));
+fn without_a_prefix_only_named_variables_count() {
+    let files = files(&[("default.toml", "port = 1")]);
+    let loader = files.loader().env_var("PORT", "port");
+    for (variable, expected) in [("PORT", 2), ("APP_PORT", 1), ("_PORT", 1)] {
+        let config = loader.clone().env([(variable, "2")]).load().unwrap();
+        assert_eq!(config.extract_at::<u8>("port").unwrap(), expected);
     }
+}
+
+#[test]
+fn the_program_can_set_a_path() {
+    let files = files(&[("default.toml", "")]);
+    let loader = files.loader().set("dir", Path::new("a path"), "flag --dir");
+    let dir: String = loader.load().unwrap().extract_at("dir").unwrap();
+    assert_eq!(dir, "a path");
 }
 
 #[test]
@@ -479,61 +407,4 @@ fn a_value_inside_makes_text_a_table() {
             .to_string(),
         "flag --a: `a`: expected a string, found a table"
     );
-}
-
-#[test]
-fn variables_never_replace_each_other() {
-    let load = |variables: &[(&'static str, &'static str)]| {
-        files(&[("default.toml", DEFAULT)])
-            .loader()
-            .env_prefix("APP")
-            .env_var("PORT", "server.port")
-            .env_var("SERVER", "server")
-            .env(variables.iter().copied())
-            .load()
-            .and_then(|config| config.extract::<App>())
-    };
-    for (outer, text, inner, key) in [
-        (
-            "APP_SERVER",
-            "{ port = 2 }",
-            "APP_SERVER__PORT",
-            "server.port",
-        ),
-        (
-            "APP_server",
-            "{ port = 2 }",
-            "APP_SERVER__PORT",
-            "server.port",
-        ),
-        ("APP_SERVER", "{ port = 2 }", "PORT", "server.port"),
-        ("SERVER", "{ port = 2 }", "APP_SERVER__PORT", "server.port"),
-        ("SERVER", "{}", "APP_SERVER", "server"),
-        ("SERVER", "x", "APP_SERVER", "server"),
-        ("APP_PASSWORD", "x", "APP_password", "password"),
-        (
-            "APP_SERVER__IPS",
-            "['a']",
-            "APP_SERVER__IPS__0",
-            "server.ips.0",
-        ),
-        (
-            "APP_SERVER",
-            "{ limits = { 1 = 1 } }",
-            "APP_SERVER__LIMITS",
-            "server.limits",
-        ),
-    ] {
-        let message = load(&[(outer, text), (inner, "{ 2 = 3 }")])
-            .unwrap_err()
-            .to_string();
-        assert_eq!(
-            message,
-            format!(
-                "environment variable {inner}: `{key}` is also set by environment variable {outer}"
-            )
-        );
-    }
-    let app = load(&[("APP_SERVER", "{ debug = true }"), ("PORT", "3")]).unwrap();
-    assert_eq!((app.server.debug, app.server.port), (true, 3));
 }

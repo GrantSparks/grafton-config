@@ -1,0 +1,756 @@
+# What the crate and its Python package both do. `tests/it/cases.rs` and `python/tests/test_cases.py`
+# run every case in here.
+#
+# A case has `files`. It can have a `run_mode`, an environment `env`, `env_vars` with the names of
+# variables and the keys that they set, and values that the program `set`s: key, text and source. The
+# prefix of variables is `APP`.
+#
+# Loading fails with `error`, or these `steps` follow:
+#
+# - `read` a type `at` a key, or all of the configuration, which gives a `value` or an `error`
+# - `origin` of a key, which `is` where the key and the value come from
+# - `unused` is the first value that nothing has read so far, if there is one
+#
+# An error is the name of its variant in Rust and its message. In a message, `<int>` stands for what a
+# language calls that type.
+
+# Layers
+
+[["later layers win"]]
+files."default.toml" = '''
+a = "default"
+b = "default"
+c = "default"
+d = "default"
+e = "default"
+'''
+files."dev.toml" = '''
+b = "dev"
+c = "dev"
+d = "dev"
+e = "dev"
+'''
+files."local.toml" = '''
+c = "local"
+d = "local"
+e = "local"
+'''
+env = { RUN_MODE = "dev", APP_D = "variable", APP_E = "variable" }
+set = [["e", "flag", "flag --e"]]
+steps = [
+    { read = "str", at = "a", value = "default" },
+    { read = "str", at = "b", value = "dev" },
+    { read = "str", at = "c", value = "local" },
+    { read = "str", at = "d", value = "variable" },
+    { read = "str", at = "e", value = "flag" },
+    { unused = "" },
+]
+
+[["tables combine and other values are replaced"]]
+files."default.toml" = '''
+[client]
+name = "a"
+weight = 1
+tags = ["x", "y"]
+'''
+files."local.toml" = '''
+[client]
+weight = 2
+tags = ["z"]
+'''
+steps = [{ read = "Client", at = "client", value = { name = "a", weight = 2.0, tags = ["z"] } }]
+
+[["default.toml is required"]]
+files."local.toml" = ""
+error.MissingDefault = "default.toml does not exist"
+
+[["a selected run mode needs its file"]]
+files."default.toml" = ""
+env.RUN_MODE = "prdo"
+error.MissingRunMode = "run mode `prdo`, set by environment variable RUN_MODE, needs prdo.toml, which does not exist"
+
+[["a selected run mode needs its file"]]
+files."default.toml" = ""
+run_mode = "prdo"
+error.MissingRunMode = "run mode `prdo`, set by <run_mode>, needs prdo.toml, which does not exist"
+
+[["a selected run mode needs its file"]]
+files."default.toml" = ""
+set = [["run_mode", "prdo", "flag --mode"]]
+error.MissingRunMode = "run mode `prdo`, set by flag --mode, needs prdo.toml, which does not exist"
+
+[["later files cannot set the run mode"]]
+files."default.toml" = "run_mode = 'dev'"
+files."dev.toml" = ""
+files."local.toml" = "\nrun_mode = 'prod'"
+error.MisplacedRunMode = "local.toml:2:12: `run_mode` belongs in default.toml, because it decides which files are read"
+
+# Variables, and values from the program
+
+[["the type decides how text is read"]]
+files."default.toml" = '''
+[server]
+host = "localhost"
+port = 5432
+url = "postgresql://${server.host}:${server.port}/mydb"
+'''
+env.APP_SERVER__PORT = "007"
+steps = [
+    { read = "int", at = "server.port", value = 7 },
+    { unused = "default.toml:4:7: `server.url`" },
+    { read = "float", at = "server.port", value = 7.0 },
+    { read = "str", at = "server.port", value = "007" },
+    { read = "bool", at = "server.port", error.Mismatch = "environment variable APP_SERVER__PORT: `server.port`: expected <bool>, found a string" },
+    { read = "Server", at = "server", value = { host = "localhost", port = 7 } },
+    { unused = "default.toml:4:7: `server.url`" },
+    { read = "str", at = "server.url", value = "postgresql://localhost:007/mydb" },
+    { unused = "" },
+]
+
+[["the type decides how text is read"]]
+# No file has a value that could say what these are.
+files."default.toml" = ""
+env = { APP_BOOL = "true", APP_INT = "007", APP_FLOAT = "1e3" }
+steps = [
+    { read = "bool", at = "bool", value = true },
+    { read = "int", at = "int", value = 7 },
+    { read = "float", at = "float", value = 1000.0 },
+    { read = "str", at = "float", value = "1e3" },
+]
+
+[["text is kept exactly"]]
+# Neither the kind of the old value nor what the text looks like matters.
+files."default.toml" = '''
+a = 5
+b = 5
+c = [5]
+d = [5]
+e = "x"
+f = "x"
+g = { a = 1 }
+h = { a = 1 }
+client = { name = "x" }
+'''
+env_vars = [["TAGS", "client.tags"]]
+env = { APP_A = "007", APP_B = " padded ", APP_C = "a${b}$${c}", APP_D = "[1]", APP_E = "12345", APP_F = "{}", APP_G = "", APP_H = "true", APP_NEW = "{ a = 1 }", TAGS = "[' padded ', '${b}', '$${c}']" }
+set = [["flag", "ключ = \"日本\"", "flag --flag"]]
+steps = [
+    { read = "str", at = "a", value = "007" },
+    { read = "str", at = "b", value = " padded " },
+    { read = "str", at = "c", value = "a${b}$${c}" },
+    { read = "str", at = "d", value = "[1]" },
+    { read = "str", at = "e", value = "12345" },
+    { read = "str", at = "f", value = "{}" },
+    { read = "str", at = "g", value = "" },
+    { read = "str", at = "h", value = "true" },
+    { read = "str", at = "new", value = "{ a = 1 }" },
+    { read = "str", at = "flag", value = "ключ = \"日本\"" },
+    { read = "Client", at = "client", value = { name = "x", tags = [" padded ", "${b}", "$${c}"] } },
+]
+
+[["lists and tables are written as TOML"]]
+files."default.toml" = ""
+env = { APP_CLIENT = "{ name = 'a', tags = ['x'] }", APP_COMMAS__NAME = "b", APP_COMMAS__TAGS = "x,y", APP_WORD = "c" }
+steps = [
+    { read = "Client", at = "client", value = { name = "a", tags = ["x"] } },
+    { read = "Client", at = "commas", error.Mismatch = "environment variable APP_COMMAS__TAGS: `commas.tags`: expected a TOML array such as [\"a\", \"b\"] or table such as { a = 1 }" },
+    { read = "Client", at = "word", error.Mismatch = "environment variable APP_WORD: `word`: expected a TOML array such as [\"a\", \"b\"] or table such as { a = 1 }" },
+]
+
+[["a variable can have any name"]]
+files."default.toml" = '''
+port = 1
+size = 1
+name = "n"
+'''
+env_vars = [
+    ["OLD_PORT", "port"],
+    ["PORT", "port"],
+    ["OLD_SIZE", "size"],
+    ["SIZE", "size"],
+    ["APP_CALLED", "name"],
+    ["NAME", "name"],
+]
+env = { PORT = "2", OLD_SIZE = "3", SIZE = "x", APP_CALLED = "", NAME = "x", OTHER = "x" }
+steps = [
+    { read = "int", at = "port", value = 2 },
+    # The name listed first wins, whatever the other one says.
+    { read = "int", at = "size", value = 3 },
+    # A blank variable is a value, not the absence of one. The prefix does not matter here.
+    { read = "str", at = "name", value = "" },
+    { unused = "" },
+]
+
+[["variables never replace each other"]]
+files."default.toml" = ""
+env = { APP_SERVER = "{ port = 2 }", APP_SERVER__PORT = "3" }
+error.InvalidOverride = "environment variable APP_SERVER__PORT: `server.port` is also set by environment variable APP_SERVER"
+
+[["variables never replace each other"]]
+files."default.toml" = ""
+env = { APP_server = "{ port = 2 }", APP_SERVER__PORT = "3" }
+error.InvalidOverride = "environment variable APP_SERVER__PORT: `server.port` is also set by environment variable APP_server"
+
+[["variables never replace each other"]]
+files."default.toml" = ""
+env_vars = [["PORT", "server.port"]]
+env = { APP_SERVER = "{ port = 2 }", PORT = "3" }
+error.InvalidOverride = "environment variable PORT: `server.port` is also set by environment variable APP_SERVER"
+
+[["variables never replace each other"]]
+files."default.toml" = ""
+env_vars = [["SERVER", "server"]]
+env = { SERVER = "{ port = 2 }", APP_SERVER__PORT = "3" }
+error.InvalidOverride = "environment variable APP_SERVER__PORT: `server.port` is also set by environment variable SERVER"
+
+[["variables never replace each other"]]
+files."default.toml" = ""
+env_vars = [["SERVER", "server"]]
+env = { SERVER = "{}", APP_SERVER = "{ port = 3 }" }
+error.InvalidOverride = "environment variable APP_SERVER: `server` is also set by environment variable SERVER"
+
+[["variables never replace each other"]]
+files."default.toml" = ""
+env_vars = [["SERVER", "server"]]
+env = { SERVER = "x", APP_SERVER = "{ port = 3 }" }
+error.InvalidOverride = "environment variable APP_SERVER: `server` is also set by environment variable SERVER"
+
+[["variables never replace each other"]]
+files."default.toml" = ""
+env = { APP_PASSWORD = "x", APP_password = "y" }
+error.InvalidOverride = "environment variable APP_password: `password` is also set by environment variable APP_PASSWORD"
+
+[["variables never replace each other"]]
+files."default.toml" = "ips = ['file']"
+env = { APP_IPS = "['a']", APP_IPS__0 = "b" }
+error.InvalidOverride = "environment variable APP_IPS__0: `ips.0` is also set by environment variable APP_IPS"
+
+[["variables never replace each other"]]
+files."default.toml" = ""
+env = { APP_SERVER = "{ limits = { a = 1 } }", APP_SERVER__LIMITS = "{ b = 2 }" }
+error.InvalidOverride = "environment variable APP_SERVER__LIMITS: `server.limits` is also set by environment variable APP_SERVER"
+
+[["variables for the same table combine"]]
+files."default.toml" = "server = { host = 'h' }"
+env_vars = [["PORT", "server.port"]]
+env = { APP_SERVER = "{ secure = true }", PORT = "3" }
+steps = [{ read = "App", value.server = { host = "h", port = 3, secure = true } }]
+
+[["the program has the last word"]]
+files."default.toml" = '''
+url = "http://${server.host}:${server.port}"
+server = { host = "h", port = 1 }
+'''
+env.APP_SERVER__PORT = "2"
+# Unlike variables, these have an order.
+set = [
+    ["server.port", "3", "flag --port"],
+    ["server", "{ port = 4 }", "flag --server"],
+]
+steps = [
+    { read = "str", at = "url", value = "http://h:4" },
+    { read = "App", value.server = { host = "h", port = 4 } },
+    { unused = "" },
+]
+
+[["a key has to be written like one"]]
+files."default.toml" = ""
+set = [["a..b", "1", "the test"]]
+error.InvalidKey = "`a..b` is not a key such as `server.port`"
+
+[["a key has to be written like one"]]
+files."default.toml" = ""
+env_vars = [["PORT", "a b"]]
+error.InvalidKey = "`a b` is not a key such as `server.port`"
+
+[["a key has to be written like one"]]
+files."default.toml" = "a = 1"
+steps = [{ read = "int", at = "a.", error.InvalidKey = "`a.` is not a key such as `server.port`" }]
+
+# References
+
+[["derived values follow overrides"]]
+files."default.toml" = '''
+host = "dev"
+port = 1
+url = "http://${host}:${port}/"
+'''
+files."prod.toml" = "host = 'prod'"
+run_mode = "prod"
+env.APP_PORT = "2"
+steps = [{ read = "str", at = "url", value = "http://prod:2/" }]
+
+[["values are inserted into text"]]
+files."default.toml" = '''
+s = "a"
+i = -5
+f = 1.0
+b = false
+d = 2024-01-02
+all = "${s} ${i} ${f} ${b} ${d}"
+'''
+steps = [{ read = "str", at = "all", value = "a -5 1.0 false 2024-01-02" }]
+
+[["a reference can go through any key"]]
+files."default.toml" = '''
+number = "${ports.8080}"
+quoted = "${clients.'example.com'.id}"
+item = "${servers.1.host}"
+"копия" = "${'ключ'}"
+"ключ" = "日本"
+[ports]
+8080 = "web"
+[clients."example.com"]
+id = "c1"
+[[servers]]
+host = "a"
+[[servers]]
+host = "b"
+'''
+steps = [
+    { read = "str", at = "number", value = "web" },
+    { read = "str", at = "quoted", value = "c1" },
+    { read = "str", at = "item", value = "b" },
+    { read = "str", at = "'копия'", value = "日本" },
+]
+
+[["references reach through references"]]
+files."default.toml" = '''
+name = "a"
+host = "${replica.host}"
+replica = "${primary}"
+[primary]
+host = "${name}.example.com"
+'''
+steps = [{ read = "str", at = "host", value = "a.example.com" }]
+
+[["references reach into variables"]]
+files."default.toml" = '''
+first = "${hosts.0}"
+all = "all of ${hosts}"
+'''
+env.APP_HOSTS = "['a', 'b']"
+steps = [
+    { read = "str", at = "first", value = "a" },
+    { read = "str", at = "hosts.1", value = "b" },
+    { read = "str", at = "all", value = "all of ['a', 'b']" },
+]
+
+[["references reach into variables"]]
+files."default.toml" = "first = '${hosts.0}'"
+env.APP_HOSTS = "a, b"
+error.Mismatch = "environment variable APP_HOSTS: `hosts`: expected a TOML array such as [\"a\", \"b\"] or table such as { a = 1 }"
+
+[["the text of a variable is inserted exactly"]]
+files."default.toml" = '''
+version = 1.2
+code = 123
+date = 2024-01-02
+name = "x"
+list = []
+all = "${version}|${code}|${date}|${name}|${list}"
+'''
+env = { APP_VERSION = "1.10", APP_CODE = "012", APP_DATE = "2024-01-02 03:04:05", APP_NAME = " padded ", APP_LIST = "[1, { a = 2 }]" }
+steps = [
+    { read = "str", at = "all", value = "1.10|012|2024-01-02 03:04:05| padded |[1, { a = 2 }]" },
+    # That used all of them.
+    { unused = "" },
+]
+
+[["a wrong value is reported where it is written"]]
+files."default.toml" = '''
+port = "${ports.web}"
+ports = { web = 80 }
+'''
+env.APP_PORTS__WEB = "x"
+steps = [
+    { read = "int", at = "port", error.Mismatch = "environment variable APP_PORTS__WEB: `port`: expected <int>, found a string" },
+]
+
+[["literals survive"]]
+files."default.toml" = '''
+app = "web"
+path = 'C:\logs\${app}'
+literal = "$${not.a.reference}"
+copy = "${literal}"
+'''
+steps = [
+    { read = "str", at = "path", value = 'C:\logs\web' },
+    { read = "str", at = "literal", value = "${not.a.reference}" },
+    { read = "str", at = "copy", value = "${not.a.reference}" },
+]
+
+[["undefined references are errors"]]
+files."default.toml" = '''
+host = "h"
+url = "https://${hsot}/"
+'''
+error.UndefinedReference = "default.toml:2:7: `url` refers to `hsot`, which is not defined"
+
+[["undefined references are errors"]]
+files."default.toml" = '''
+x = "${a.b}"
+a = 1
+'''
+error.UndefinedReference = "default.toml:1:5: `x` refers to `a.b`, which is not defined"
+
+[["undefined references are errors"]]
+files."default.toml" = '''
+x = "${a.2}"
+a = [1]
+'''
+error.UndefinedReference = "default.toml:1:5: `x` refers to `a.2`, which is not defined"
+
+[["undefined references are errors"]]
+files."default.toml" = '''
+x = "${a.b}"
+a = "text"
+'''
+error.UndefinedReference = "default.toml:1:5: `x` refers to `a.b`, which is not defined"
+
+[["malformed references are errors"]]
+files."default.toml" = "x = '${ a }'\na = 1"
+error.Syntax = "default.toml:1:5: a reference is a key in braces, such as `${server.port}`; write `$${` for a literal `${`"
+
+[["malformed references are errors"]]
+files."default.toml" = "x = '${a'\na = 1"
+error.Syntax = "default.toml:1:5: a reference is a key in braces, such as `${server.port}`; write `$${` for a literal `${`"
+
+[["malformed references are errors"]]
+files."default.toml" = "x = '${a${a}}'\na = 1"
+error.Syntax = "default.toml:1:5: a reference is a key in braces, such as `${server.port}`; write `$${` for a literal `${`"
+
+[["malformed references are errors"]]
+files."default.toml" = "x = '${}'"
+error.Syntax = "default.toml:1:5: a reference is a key in braces, such as `${server.port}`; write `$${` for a literal `${`"
+
+[["tables and arrays cannot be text"]]
+files."default.toml" = '''
+x = "see ${server}"
+[server]
+password = "hunter2"
+'''
+error.NotText = "default.toml:1:5: `x` puts `server` inside text, but it is a table"
+
+[["tables and arrays cannot be text"]]
+files."default.toml" = '''
+x = "see ${hosts}"
+hosts = []
+'''
+error.NotText = "default.toml:1:5: `x` puts `hosts` inside text, but it is an array"
+
+# A loop starts with a reference and names the tables that it goes through.
+
+[["loops are errors"]]
+files."default.toml" = '''
+a = "postgres://user:hunter2@${b}"
+b = "${c}"
+c = "${b}"
+'''
+error.ReferenceCycle = "default.toml:2:5: references form a loop: `b` -> `c` -> `b`"
+
+[["loops are errors"]]
+files."default.toml" = '''
+a = "${b}${b}"
+b = "${a}${a}"
+'''
+error.ReferenceCycle = "default.toml:1:5: references form a loop: `a` -> `b` -> `a`"
+
+[["loops are errors"]]
+files."default.toml" = "a = '${a}${a}'"
+error.ReferenceCycle = "default.toml:1:5: references form a loop: `a` -> `a`"
+
+[["loops are errors"]]
+files."default.toml" = "s = { x = '${s}' }"
+error.ReferenceCycle = "default.toml:1:11: references form a loop: `s.x` -> `s` -> `s.x`"
+
+[["loops are errors"]]
+files."default.toml" = "a = ['${a}']"
+error.ReferenceCycle = "default.toml:1:6: references form a loop: `a.0` -> `a` -> `a.0`"
+
+[["loops are errors"]]
+files."default.toml" = "a = ['${a.0}']"
+error.ReferenceCycle = "default.toml:1:6: references form a loop: `a.0` -> `a.0`"
+
+[["loops are errors"]]
+files."default.toml" = '''
+a = "${b.x}"
+b = "${c}"
+[c]
+x = "${a}"
+'''
+error.ReferenceCycle = "default.toml:1:5: references form a loop: `a` -> `b` -> `c` -> `c.x` -> `a`"
+
+# Here a table leads back into the loop, and not a reference.
+[["loops are errors"]]
+files."default.toml" = '''
+a = "${s.y}"
+[s]
+y = { z = "${s}" }
+'''
+error.ReferenceCycle = "default.toml:3:11: references form a loop: `s.y.z` -> `s` -> `s.y` -> `s.y.z`"
+
+# Reading
+
+[["a key leads into tables and arrays"]]
+files."default.toml" = '''
+[server]
+port = 1
+names = ["a", "b"]
+'''
+set = [["hosts", "a,b", "flag --hosts"]]
+steps = [
+    { read = "int", at = "server.port", value = 1 },
+    { read = "str", at = "server.names.1", value = "b" },
+    { read = "str", at = "server.names.2", error.MissingKey = "`server.names.2` is not defined" },
+    { read = "str", at = "server.nmaes", error.MissingKey = "`server.nmaes` is not defined" },
+    # This text is not an array.
+    { read = "str", at = "hosts.0", error.Mismatch = "flag --hosts: `hosts`: expected a TOML array such as [\"a\", \"b\"] or table such as { a = 1 }" },
+]
+
+[["a value has to be what is asked for"]]
+files."default.toml" = '''
+bool = true
+int = -1
+large = 9223372036854775808
+float = 1.5
+str = "true"
+date = 2024-01-02
+list = [1]
+table = { a = 1 }
+'''
+steps = [
+    { read = "bool", at = "bool", value = true },
+    { read = "int", at = "int", value = -1 },
+    { read = "float", at = "int", value = -1.0 },
+    { read = "float", at = "large", value = 9223372036854775808.0 },
+    { read = "float", at = "float", value = 1.5 },
+    { read = "str", at = "str", value = "true" },
+    { read = "str", at = "date", value = "2024-01-02" },
+    { read = "bool", at = "int", error.Mismatch = "default.toml:2:7: `int`: expected <bool>, found an integer" },
+    { read = "bool", at = "str", error.Mismatch = "default.toml:5:7: `str`: expected <bool>, found a string" },
+    { read = "int", at = "bool", error.Mismatch = "default.toml:1:8: `bool`: expected <int>, found a boolean" },
+    { read = "int", at = "float", error.Mismatch = "default.toml:4:9: `float`: expected <int>, found a float" },
+    { read = "int", at = "str", error.Mismatch = "default.toml:5:7: `str`: expected <int>, found a string" },
+    { read = "int", at = "date", error.Mismatch = "default.toml:6:8: `date`: expected <int>, found a date or time" },
+    { read = "float", at = "bool", error.Mismatch = "default.toml:1:8: `bool`: expected <float>, found a boolean" },
+    { read = "float", at = "list", error.Mismatch = "default.toml:7:8: `list`: expected <float>, found an array" },
+    { read = "str", at = "bool", error.Mismatch = "default.toml:1:8: `bool`: expected <str>, found a boolean" },
+    { read = "str", at = "int", error.Mismatch = "default.toml:2:7: `int`: expected <str>, found an integer" },
+    { read = "str", at = "float", error.Mismatch = "default.toml:4:9: `float`: expected <str>, found a float" },
+    { read = "str", at = "table", error.Mismatch = "default.toml:8:9: `table`: expected <str>, found a table" },
+    { read = "str", at = "table.b", error.MissingKey = "`table.b` is not defined" },
+    { read = "str", at = "list.1", error.MissingKey = "`list.1` is not defined" },
+    { read = "int", at = "list.0", value = 1 },
+    { read = "int", at = "table.a", value = 1 },
+]
+
+[["a model reads tables and arrays"]]
+files."default.toml" = '''
+server = { host = "h", port = 1 }
+[[clients]]
+name = "a"
+weight = 2
+"max.size" = 3
+[[clients]]
+name = "b"
+tags = ["x", "ö"]
+'''
+env = { APP_SERVER__HOST = "007", APP_SERVER__PORT = "007", APP_SERVER__SECURE = "true" }
+steps = [
+    { read = "App", value = { server = { host = "007", port = 7, secure = true }, clients = [{ name = "a", weight = 2.0, "max.size" = 3 }, { name = "b", tags = ["x", "ö"] }] } },
+    { unused = "" },
+]
+
+[["a model reads tables and arrays"]]
+files."default.toml" = '''
+server = { host = "h", port = 1 }
+clients = [{ name = "a" }]
+'''
+env = { APP_SERVER = "{}", APP_CLIENTS = "[]" }
+steps = [
+    { read = "App", value = { server = { host = "h", port = 1 }, clients = [] } },
+    { unused = "" },
+]
+
+[["a model reads through references"]]
+files."default.toml" = '''
+server = "${defaults}"
+clients = ["${client}", "${client}"]
+client = { name = "c", tags = [] }
+defaults = { host = "h", port = "${port}" }
+port = 3
+'''
+steps = [
+    { read = "App", value = { server = { host = "h", port = 3 }, clients = [{ name = "c", tags = [] }, { name = "c", tags = [] }] } },
+    { unused = "" },
+]
+
+[["a model can start at a key"]]
+files."default.toml" = '''
+[clients."example.com"]
+name = "e"
+[clients.other]
+name = "o"
+'''
+steps = [
+    { read = "Client", at = "clients.'example.com'", value.name = "e" },
+    { unused = "default.toml:3:1: `clients.other`" },
+    { read = "Client", at = "clients.nobody", error.MissingKey = "`clients.nobody` is not defined" },
+]
+
+[["a wrong model says where it is wrong"]]
+files."default.toml" = '''
+none = 1
+[no_port]
+host = "h"
+[wrong_port]
+host = "h"
+port = "x"
+[wrong_secure]
+host = "h"
+port = 1
+secure = 0
+'''
+env.APP_WRONG_SECURE__SECURE = "yes"
+steps = [
+    { read = "App", error.Mismatch = "default.toml:1:1: missing field `server`" },
+    { read = "Server", at = "no_port", error.Mismatch = "default.toml:2:1: `no_port`: missing field `port`" },
+    { read = "Server", at = "wrong_port", error.Mismatch = "default.toml:6:8: `wrong_port.port`: expected <int>, found a string" },
+    { read = "Server", at = "wrong_secure", error.Mismatch = "environment variable APP_WRONG_SECURE__SECURE: `wrong_secure.secure`: expected <bool>, found a string" },
+]
+
+[["a wrong model says where it is wrong"]]
+files."default.toml" = '''
+server = { host = "h", port = 1 }
+clients = [{ name = "a" }, "${c}"]
+[c]
+tags = 1
+'''
+steps = [
+    { read = "App", error.Mismatch = "default.toml:4:8: `clients.1.tags`: expected <list>, found an integer" },
+]
+
+# Mistakes that nothing reads
+
+[["what a model skips stays unread"]]
+files."default.toml" = '''
+server = { host = "h", port = 1 }
+[[clients]]
+name = "a"
+wieght = 1
+'''
+steps = [
+    { read = "App", value = { server = { host = "h", port = 1 }, clients = [{ name = "a" }] } },
+    { unused = "default.toml:4:10: `clients.0.wieght`" },
+    { read = "int", at = "clients.0.wieght", value = 1 },
+    { unused = "" },
+]
+
+[["what a model skips stays unread"]]
+files."default.toml" = '''
+server = "${defaults}"
+[defaults]
+host = "h"
+port = 1
+hots = "x"
+'''
+steps = [
+    { read = "App", value.server = { host = "h", port = 1 } },
+    { unused = "default.toml:5:8: `defaults.hots`" },
+]
+
+[["unused keys are found inside variables"]]
+files."default.toml" = ""
+env.APP_SERVER = "{ port = 1, prot = 2 }"
+steps = [
+    { unused = "environment variable APP_SERVER: `server`" },
+    # A key that is not there has not been read.
+    { read = "str", at = "server.host", error.MissingKey = "`server.host` is not defined" },
+    { unused = "environment variable APP_SERVER: `server`" },
+    { read = "int", at = "server.port", value = 1 },
+    { unused = "environment variable APP_SERVER: `server.prot`" },
+    # The whole text has been read.
+    { read = "str", at = "server", value = "{ port = 1, prot = 2 }" },
+    { unused = "" },
+]
+
+# Where values come from
+
+[["each layer is an origin"]]
+files."default.toml" = '''
+a = 1
+b = 1
+c = 1
+d = 1
+e = 1
+[t]
+x = 1
+'''
+files."prod.toml" = '''
+b = 2
+c = 2
+[t]
+y = 2
+'''
+files."local.toml" = "\n  c = 3"
+run_mode = "prod"
+env_vars = [["PORT", "t.port"]]
+env = { RUN_MODE = "dev", APP_D = "4", APP_NEW__KEY = "4", PORT = "4" }
+set = [["e", "5", "flag --e"]]
+steps = [
+    { origin = "a", is = ["default.toml:1:5", "default.toml:1:5"] },
+    { origin = "b", is = ["prod.toml:1:5", "prod.toml:1:5"] },
+    { origin = "c", is = ["local.toml:2:7", "local.toml:2:7"] },
+    { origin = "d", is = ["environment variable APP_D", "environment variable APP_D"] },
+    { origin = "e", is = ["flag --e", "flag --e"] },
+    { origin = "run_mode", is = ["<run_mode>", "<run_mode>"] },
+    # Several layers write this table. A variable makes the other one.
+    { origin = "t", is = ["default.toml:6:1", "default.toml:6:1"] },
+    { origin = "t.x", is = ["default.toml:7:5", "default.toml:7:5"] },
+    { origin = "t.y", is = ["prod.toml:4:5", "prod.toml:4:5"] },
+    { origin = "t.port", is = ["environment variable PORT", "environment variable PORT"] },
+    { origin = "new", is = ["environment variable APP_NEW__KEY", "environment variable APP_NEW__KEY"] },
+    # Asking for an origin is not reading.
+    { unused = "default.toml:1:5: `a`" },
+]
+
+[["a copy has two origins"]]
+files."default.toml" = '''
+port = 1
+alias = "${port}"
+again = "${alias}"
+text = "ö ${port}"
+list = ["ö", 1, "${port}"]
+"a.b" = { "c d" = 1 }
+copy = "${table}"
+item = "${list.2}"
+[table]
+x = 1
+port = "${port}"
+inner = "${a.b}"
+[a]
+b = { y = 1 }
+'''
+steps = [
+    { origin = "port", is = ["default.toml:1:8", "default.toml:1:8"] },
+    { origin = "alias", is = ["default.toml:2:9", "default.toml:1:8"] },
+    # The value is at the end of the chain.
+    { origin = "again", is = ["default.toml:3:9", "default.toml:1:8"] },
+    # Nothing says where the parts of a text come from.
+    { origin = "text", is = ["default.toml:4:8", "default.toml:4:8"] },
+    { origin = "list", is = ["default.toml:5:8", "default.toml:5:8"] },
+    # Columns count characters, and not bytes.
+    { origin = "list.1", is = ["default.toml:5:14", "default.toml:5:14"] },
+    { origin = "list.2", is = ["default.toml:5:17", "default.toml:1:8"] },
+    { origin = "'a.b'.\"c d\"", is = ["default.toml:6:19", "default.toml:6:19"] },
+    { origin = "copy", is = ["default.toml:7:8", "default.toml:9:1"] },
+    # These keys are not written anywhere. They exist because of the reference.
+    { origin = "copy.x", is = ["default.toml:7:8", "default.toml:10:5"] },
+    { origin = "copy.port", is = ["default.toml:7:8", "default.toml:1:8"] },
+    { origin = "copy.inner", is = ["default.toml:7:8", "default.toml:14:5"] },
+    { origin = "copy.inner.y", is = ["default.toml:7:8", "default.toml:14:11"] },
+    { origin = "table.inner", is = ["default.toml:12:9", "default.toml:14:5"] },
+    { origin = "table.inner.y", is = ["default.toml:12:9", "default.toml:14:11"] },
+    { origin = "item", is = ["default.toml:8:8", "default.toml:1:8"] },
+]

@@ -1,102 +1,20 @@
 //! Where values come from.
 
-use grafton_config::{Config, Origin};
+use grafton_config::Origin;
 use toml::Value;
 
-use crate::support::{files, load, load_with, message, short};
-
-/// Where the key and the value come from, with the temporary directory removed.
-fn origins(config: &Config, key: &str) -> [String; 2] {
-    let provenance = config.origin_at(key).unwrap();
-    [provenance.key_origin(), provenance.value_origin()].map(|origin| short(&origin.to_string()))
-}
+use crate::support::{files, load, load_with, message};
 
 #[test]
-fn each_layer_is_an_origin() {
-    let files = files(&[
-        (
-            "default.toml",
-            "a = 1\nb = 1\nc = 1\nd = 1\ne = 1\n[t]\nx = 1",
-        ),
-        ("prod.toml", "b = 2\nc = 2\n[t]\ny = 2"),
-        ("local.toml", "\n  c = 3"),
-    ]);
-    let loader = files.loader().run_mode("prod").env_prefix("APP");
-    let loader = loader.env([("APP_D", "4"), ("APP_NEW__KEY", "4"), ("PORT", "4")]);
-    let loader = loader.env_var("PORT", "t.port").set("e", "5", "flag --e");
-    let config = loader.load().unwrap();
-    for (key, expected) in [
-        ("a", "default.toml:1:5"),
-        ("b", "prod.toml:1:5"),
-        ("c", "local.toml:2:7"),
-        ("d", "environment variable APP_D"),
-        ("e", "flag --e"),
-        ("run_mode", "Loader::run_mode"),
-        // Several layers write this table. A variable makes the other one.
-        ("t", "default.toml:6:1"),
-        ("t.x", "default.toml:7:5"),
-        ("t.y", "prod.toml:4:5"),
-        ("t.port", "environment variable PORT"),
-        ("new", "environment variable APP_NEW__KEY"),
-    ] {
-        assert_eq!(origins(&config, key), [expected, expected], "{key}");
-    }
-    let origin = config.origin_at("c").unwrap().value_origin().clone();
-    let path = files.path().join("local.toml").into();
-    assert_eq!(
-        origin,
-        Origin::File {
-            path,
-            line: 2,
-            column: 7
-        }
-    );
-}
-
-#[test]
-fn a_copy_has_two_origins() {
-    let config = load(
-        "port = 1
-         alias = '${port}'
-         again = '${alias}'
-         text = 'ö ${port}'
-         list = ['ö', 1, '${port}']
-         'a.b' = { 'c d' = 1 }
-         copy = '${table}'
-         item = '${list.2}'
-         [table]
-         x = 1
-         port = '${port}'
-         inner = '${a.b}'
-         [a]
-         b = { y = 1 }",
-    )
-    .unwrap();
-    for (key, key_origin, value_origin) in [
-        ("port", "1:8", "1:8"),
-        ("alias", "2:18", "1:8"),
-        // The value is at the end of the chain.
-        ("again", "3:18", "1:8"),
-        // Nothing says where the parts of a text come from.
-        ("text", "4:17", "4:17"),
-        ("list", "5:17", "5:17"),
-        // Columns count characters, and not bytes.
-        ("list.1", "5:23", "5:23"),
-        ("list.2", "5:26", "1:8"),
-        ("'a.b'.\"c d\"", "6:28", "6:28"),
-        ("copy", "7:17", "9:10"),
-        // These keys are not written anywhere. They exist because of the reference.
-        ("copy.x", "7:17", "10:14"),
-        ("copy.port", "7:17", "1:8"),
-        ("copy.inner", "7:17", "14:14"),
-        ("copy.inner.y", "7:17", "14:20"),
-        ("table.inner", "12:18", "14:14"),
-        ("table.inner.y", "12:18", "14:20"),
-        ("item", "8:17", "1:8"),
-    ] {
-        let expected = [key_origin, value_origin].map(|place| format!("default.toml:{place}"));
-        assert_eq!(origins(&config, key), expected, "{key}");
-    }
+fn an_origin_has_the_path_of_its_file() {
+    let files = files(&[("default.toml", ""), ("local.toml", "\n  a = 1")]);
+    let config = files.loader().load().unwrap();
+    let origin = Origin::File {
+        path: files.path().join("local.toml").into(),
+        line: 2,
+        column: 7,
+    };
+    assert_eq!(config.origin_at("a").unwrap().value_origin(), &origin);
 }
 
 #[test]
