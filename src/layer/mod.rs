@@ -9,9 +9,9 @@ use std::{borrow::Cow, sync::Arc};
 use toml::{Spanned, de::DeValue};
 
 use crate::{
-    Error, Origin,
+    Error,
     reference::{InvalidReference, Template},
-    tree::{Node, Value},
+    tree::{Node, Place, Value},
 };
 
 /// How many tables, arrays and references can lead to a value. Each one takes some of the stack,
@@ -20,15 +20,15 @@ pub const MAX_DEPTH: usize = 100;
 
 /// Text that TOML is parsed from.
 trait Source {
-    /// The origin of what is at byte `offset`.
-    fn origin(&self, offset: usize) -> Origin;
+    /// The place of what is at byte `offset`.
+    fn place(&self, offset: usize) -> Place;
 
     /// What the text of a string stands for.
     fn string(&self, text: &str) -> Result<Template, InvalidReference>;
 
     fn error(&self, offset: usize, message: impl Into<String>) -> Error {
         Error::Syntax {
-            origin: self.origin(offset),
+            origin: self.place(offset).origin,
             message: message.into(),
         }
     }
@@ -65,7 +65,7 @@ trait Source {
                 Value::Table(Arc::new(entries.collect::<Result<_, Error>>()?))
             }
         };
-        Ok(Node::new(value, self.origin(offset)))
+        Ok(Node::new(value, self.place(offset)))
     }
 
     fn key(&self, key: &Spanned<Cow<'_, str>>) -> Result<String, Error> {

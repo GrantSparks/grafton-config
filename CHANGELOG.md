@@ -9,13 +9,16 @@ as 0.5.1 does not, but it can report a mistake in a configuration that went unno
 
 ## [Unreleased]
 
-**A program can now fail when it starts, with a configuration that 0.4.0 loaded.** The fix
-reports a mistake that went unnoticed. The rule behind it is not new.
+**A program can now fail when it starts, with a configuration that 0.4.0 loaded.** The first two
+fixes report mistakes that went unnoticed. The rules behind them are not new.
 
 ### Fixed
 
 - A variable or a flag for a key inside `run_mode`, such as `APP_RUN_MODE__NAME`, is an error. Until
   now it selected no run mode, and the program ran with the defaults.
+- `Config::deny_unused` finds a misspelled key in a file when a variable or a flag overrides the
+  table around it, and the program reads that table as a string. Until now, reading the text of the
+  override counted for the whole table.
 
 ## [0.4.0] - 2026-12-25
 

@@ -148,9 +148,7 @@ impl<'t> Resolver<'t> {
                 Part::Literal(literal) => filled.push_str(literal),
                 Part::Reference(target) => {
                     let node = self.target(target, text)?;
-                    // Text that is written as an array goes in with everything inside it.
-                    node.read_all();
-                    filled.push_str(&as_text(&node).map_err(|kind| Error::NotText {
+                    filled.push_str(&read_text(&node).map_err(|kind| Error::NotText {
                         key: self.key(text),
                         target: target.clone(),
                         kind,
@@ -204,9 +202,9 @@ impl<'t> Resolver<'t> {
     }
 }
 
-/// The text of a single value. The error says what the value is if it is not a single one.
-fn as_text(node: &Node<String>) -> Result<Cow<'_, str>, &'static str> {
-    if let Some(text) = &node.text {
+/// Reads a single value as text. The error says what the value is if it is not a single one.
+fn read_text(node: &Node<String>) -> Result<Cow<'_, str>, &'static str> {
+    if let Some(text) = node.read_text() {
         return Ok(text.into());
     }
     match &node.value {

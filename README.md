@@ -140,7 +140,8 @@ in the syntax of a file has only the position. The value itself is never shown, 
 that in its own error, as `url::Url` does.
 
 `Config::deny_unused` fails if a layer sets a key that nothing reads, which catches misspelled names.
-Call it after the last `extract`.
+Call it after the last `extract`. Reading a variable such as `{ port = 1 }` as a string reads every
+key in that text, but not the other keys that the table has from the files.
 
 `Config::origin_at` says where any key comes from. It does not show the value or count it as read,
 so a program can list the origin of each setting and still use `deny_unused`. A key that a reference

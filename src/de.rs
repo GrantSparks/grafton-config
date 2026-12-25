@@ -149,7 +149,7 @@ const TOO_LARGE: &str = "a number that does not fit";
 macro_rules! typed {
     ($($method:ident)*) => {$(
         fn $method<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Failure> {
-            match (self.read(), &self.text) {
+            match (self.read(), self.text()) {
                 (_, Some(text)) => Text(text).$method(visitor),
                 (value, None) => visit_undated(value, visitor),
             }
@@ -170,7 +170,7 @@ impl<'de> Deserializer<'de> for &Node<String> {
     }
 
     fn deserialize_f32<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Failure> {
-        match (self.read(), &self.text) {
+        match (self.read(), self.text()) {
             (_, Some(text)) => Text(text).deserialize_f32(visitor),
             (value, None) if overflows_f32(value) => Err(Failure::mismatch(&visitor, TOO_LARGE)),
             _ => self.deserialize_f64(visitor),
@@ -178,13 +178,10 @@ impl<'de> Deserializer<'de> for &Node<String> {
     }
 
     fn deserialize_str<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Failure> {
-        if let Some(text) = &self.text {
-            self.read_all();
-            return visitor.visit_str(text);
-        }
-        match self.read() {
-            Value::Datetime(value) => visitor.visit_string(value.to_string()),
-            value => visit(value, visitor),
+        match (self.read_text(), &self.value) {
+            (Some(text), _) => visitor.visit_str(text),
+            (None, Value::Datetime(value)) => visitor.visit_string(value.to_string()),
+            (None, value) => visit(value, visitor),
         }
     }
 
@@ -270,7 +267,7 @@ impl<'de> Deserializer<'de> for &Node<String> {
         variants: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Failure> {
-        match (self.read(), &self.text) {
+        match (self.read(), self.text()) {
             (Value::Table(entries), _) if entries.len() == 1 => {
                 Entries::visit(entries, |entries| {
                     visitor.visit_enum(MapAccessDeserializer::new(entries))
@@ -286,9 +283,8 @@ impl<'de> Deserializer<'de> for &Node<String> {
                     quoted(variants, ", "),
                 )))
             }
-            (_, Some(text)) | (Value::String(text), _) => {
-                Text(text).deserialize_enum(name, variants, visitor)
-            }
+            (_, Some(text)) => Text(text).deserialize_enum(name, variants, visitor),
+            (Value::String(text), None) => Text(text).deserialize_enum(name, variants, visitor),
             _ => self.deserialize_map(visitor),
         }
     }

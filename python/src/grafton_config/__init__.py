@@ -183,6 +183,9 @@ class Config:
 
         Call it after the last `read` and `extract` to catch misspelled keys and variables. Raises
         `errors.UnusedError` for the first value that nothing has read.
+
+        Reading a variable such as `{ port = 1 }` as a `str` reads every key in that text, but not
+        the other keys that the table has from the files.
         """
         self._native.deny_unused()
 

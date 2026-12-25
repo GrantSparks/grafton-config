@@ -69,21 +69,64 @@ impl Provenance {
     }
 }
 
+/// Whether something has been read.
+#[derive(Default)]
+struct Mark(AtomicBool);
+
+impl Mark {
+    fn set(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    fn is_set(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+/// What a variable or the program gave, as it is written.
+pub struct Raw {
+    text: String,
+    is_read: Mark,
+}
+
+impl Raw {
+    pub fn new(text: &str) -> Self {
+        Self {
+            text: text.to_owned(),
+            is_read: Mark::default(),
+        }
+    }
+
+    /// The text. Everything that is written in it counts as read from now on.
+    fn read(&self) -> &str {
+        self.is_read.set();
+        &self.text
+    }
+}
+
 /// A place in a layer where something is written.
 #[derive(Clone)]
 pub struct Place {
     pub origin: Origin,
-    /// Whether what is written there has been read. Copies share this.
-    read: Arc<AtomicBool>,
+    /// The text that this is a part of, if it is not in a file.
+    raw: Option<Arc<Raw>>,
+    /// Copies share this.
+    is_read: Arc<Mark>,
 }
 
 impl Place {
-    fn mark(&self) {
-        self.read.store(true, Ordering::Relaxed);
+    pub fn new(origin: Origin, raw: Option<Arc<Raw>>) -> Self {
+        Self {
+            origin,
+            raw,
+            is_read: Arc::default(),
+        }
     }
 
-    fn is_marked(&self) -> bool {
-        self.read.load(Ordering::Relaxed)
+    /// Whether what is written there has been read, by itself or with the whole text.
+    fn is_read(&self) -> bool {
+        let raw = self.raw.as_ref();
+        self.is_read.is_set() || raw.is_some_and(|raw| raw.is_read.is_set())
     }
 }
 
@@ -95,8 +138,9 @@ impl Place {
 pub struct Node<S> {
     pub value: Value<S>,
     /// What a variable or the program gave. A type that knows what it wants converts this text, and
-    /// a longer text that refers to this value contains it. Types that take anything see `value`.
-    pub text: Option<String>,
+    /// a longer text that refers to this value contains it. Types that take anything see `value`,
+    /// where a table can have more keys than the text, because the tables of all layers combine.
+    pub raw: Option<Arc<Raw>>,
     /// Where the value is written. For a copy that is the original, because a wrong value has to be
     /// corrected there.
     pub place: Place,
@@ -150,12 +194,11 @@ impl<S> Value<S> {
 }
 
 impl<S> Node<S> {
-    pub fn new(value: Value<S>, origin: Origin) -> Self {
-        let read = Arc::default();
+    pub const fn new(value: Value<S>, place: Place) -> Self {
         Self {
             value,
-            text: None,
-            place: Place { origin, read },
+            raw: None,
+            place,
             reference: None,
         }
     }
@@ -164,7 +207,7 @@ impl<S> Node<S> {
     pub fn with_value<T>(&self, value: Value<T>) -> Node<T> {
         Node {
             value,
-            text: self.text.clone(),
+            raw: self.raw.clone(),
             place: self.place.clone(),
             reference: self.reference.clone(),
         }
@@ -172,9 +215,21 @@ impl<S> Node<S> {
 
     /// The value, which counts as read from now on.
     pub fn read(&self) -> &Value<S> {
-        self.place.mark();
-        self.key_place().mark();
+        self.place.is_read.set();
+        self.key_place().is_read.set();
         &self.value
+    }
+
+    /// What a variable or the program gave.
+    pub fn text(&self) -> Option<&str> {
+        self.raw.as_ref().map(|raw| raw.text.as_str())
+    }
+
+    /// Counts this value as read, and returns its [`text`](Self::text) if it has one. Everything
+    /// written in the text counts too, but not what other layers have in the same table.
+    pub fn read_text(&self) -> Option<&str> {
+        self.read();
+        self.raw.as_ref().map(|raw| raw.read())
     }
 
     /// Counts this value and everything inside it as read.
@@ -194,7 +249,7 @@ impl<S> Node<S> {
     pub fn plain_text(&self) -> Option<&str> {
         match self.value {
             Value::Array(_) | Value::Table(_) => None,
-            _ => self.text.as_deref(),
+            _ => self.text(),
         }
     }
 
@@ -307,7 +362,7 @@ impl<S> Node<S> {
     /// Values that refer to others go first, because they can be why nothing reads the others.
     pub fn first_unused(&self) -> Option<Unused<'_>> {
         let place = self.key_place();
-        let mut read = place.is_marked();
+        let mut read = place.is_read();
         let mut refers = self.reference.is_some();
         let mut first: Option<Unused<'_>> = None;
         for (key, node) in self.own_children() {
@@ -401,11 +456,14 @@ impl Node<Template> {
                 Value::Table(entries),
                 Self {
                     value: Value::Table(over),
-                    text,
+                    raw,
+                    place,
                     ..
                 },
             ) => {
-                self.text = text;
+                // The table is in the text of `over` too, but it still comes from the first layer.
+                self.raw = raw;
+                self.place.raw = place.raw;
                 let entries = Arc::make_mut(entries);
                 for (key, node) in Arc::unwrap_or_clone(over) {
                     match entries.entry(key) {
@@ -440,7 +498,7 @@ impl Node<Template> {
             return Ok(());
         };
         // From here on, this value is more than its text.
-        self.text = None;
+        self.raw = None;
         match &mut self.value {
             Value::Table(entries) => {
                 let entries = Arc::make_mut(entries);
@@ -448,9 +506,9 @@ impl Node<Template> {
                     return node.set(rest, over, dropped);
                 }
                 let node = rest.iter().rev().fold(over, |node, key| {
-                    let origin = node.place.origin.clone();
+                    let place = Place::new(node.place.origin.clone(), None);
                     let entries = Table::from([(key.clone(), node)]);
-                    Self::new(Value::Table(Arc::new(entries)), origin)
+                    Self::new(Value::Table(Arc::new(entries)), place)
                 });
                 entries.insert(segment.clone(), node);
                 Ok(())

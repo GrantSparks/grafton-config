@@ -697,10 +697,84 @@ steps = [
     # A key that is not there has not been read.
     { read = "str", at = "server.host", error.MissingKey = "`server.host` is not defined" },
     { unused = "environment variable APP_SERVER: `server`" },
+    # A read that fails does not count for the keys inside.
+    { read = "int", at = "server", error.Mismatch = "environment variable APP_SERVER: `server`: expected <int>, found a string" },
+    { unused = "environment variable APP_SERVER: `server.port`" },
     { read = "int", at = "server.port", value = 1 },
     { unused = "environment variable APP_SERVER: `server.prot`" },
     # The whole text has been read.
     { read = "str", at = "server", value = "{ port = 1, prot = 2 }" },
+    { unused = "" },
+]
+
+[["reading text reads only what is written in it"]]
+files."default.toml" = '''
+[server]
+host = "h"
+port = 1
+prot = 2
+'''
+env.APP_SERVER = "{ port = 42 }"
+steps = [
+    { read = "str", at = "server", value = "{ port = 42 }" },
+    { unused = "default.toml:2:8: `server.host`" },
+    # The table still has everything.
+    { read = "Server", at = "server", value = { host = "h", port = 42 } },
+    { unused = "default.toml:4:8: `server.prot`" },
+    { read = "int", at = "server.prot", value = 2 },
+    { unused = "" },
+]
+
+[["reading text reads only what is written in it"]]
+# This puts the text into another one.
+files."default.toml" = '''
+summary = "server = ${server}"
+[server]
+prot = 2
+'''
+env.APP_SERVER = "{ port = 42 }"
+steps = [
+    { read = "str", at = "summary", value = "server = { port = 42 }" },
+    { unused = "default.toml:3:8: `server.prot`" },
+    { read = "int", at = "server.prot", value = 2 },
+    { unused = "" },
+]
+
+[["reading text reads only what is written in it"]]
+# A copy shares what has been read, also in the tables inside it.
+files."default.toml" = '''
+copy = "${server}"
+[server.tls]
+prot = 2
+'''
+env.APP_SERVER = "{ tls = { port = 42 } }"
+steps = [
+    { read = "str", at = "copy", value = "{ tls = { port = 42 } }" },
+    { unused = "default.toml:3:8: `server.tls.prot`" },
+    { read = "int", at = "copy.tls.prot", value = 2 },
+    { unused = "" },
+]
+
+[["reading text reads only what is written in it"]]
+# These have the same source, but they are two texts.
+files."default.toml" = ""
+set = [
+    ["server", "{ prot = 2 }", "flag --server"],
+    ["server", "{ port = 42 }", "flag --server"],
+]
+steps = [
+    { read = "str", at = "server", value = "{ port = 42 }" },
+    { unused = "flag --server: `server.prot`" },
+    { read = "int", at = "server.prot", value = 2 },
+    { unused = "" },
+]
+
+[["reading text reads only what is written in it"]]
+# The empty table is written in the text, and in the file too.
+files."default.toml" = "[server.tls]"
+env.APP_SERVER = "{ tls = {} }"
+steps = [
+    { read = "str", at = "server", value = "{ tls = {} }" },
     { unused = "" },
 ]
 

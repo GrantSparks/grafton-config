@@ -1,6 +1,6 @@
 //! Reads what a variable or the program gives for a key.
 
-use std::ffi::OsStr;
+use std::{ffi::OsStr, sync::Arc};
 
 use toml::de::DeValue;
 
@@ -8,7 +8,7 @@ use super::{MAX_DEPTH, Source};
 use crate::{
     Error, KeyPath, Origin,
     reference::{InvalidReference, Template},
-    tree::{Node, Value},
+    tree::{Node, Place, Raw, Value},
 };
 
 /// What text has to be when an array or a table is wanted.
@@ -30,10 +30,12 @@ impl Override {
         let Some(text) = text.to_str() else {
             return Err(invalid(&key, &origin, "is not valid UTF-8"));
         };
-        let value = collection(text, &origin, depth);
+        let raw = Arc::new(Raw::new(text));
+        let inline = Inline { raw, origin };
+        let value = inline.collection(text, depth);
         let value = value.unwrap_or_else(|| Value::String(text.to_owned().into()));
-        let mut node = Node::new(value, origin);
-        node.text = Some(text.to_owned());
+        let mut node = Node::new(value, inline.place(0));
+        node.raw = Some(inline.raw);
         Ok(Self { key, node })
     }
 
@@ -61,18 +63,24 @@ fn invalid(key: &KeyPath, origin: &Origin, message: impl Into<String>) -> Error 
     }
 }
 
-fn collection(text: &str, origin: &Origin, depth: usize) -> Option<Value<Template>> {
-    let value = DeValue::parse(text.trim()).ok()?;
-    let node = Inline(origin).node(value, depth).ok()?;
-    matches!(node.value, Value::Array(_) | Value::Table(_)).then_some(node.value)
+/// TOML inside the text. Its strings are taken as they are.
+struct Inline {
+    raw: Arc<Raw>,
+    origin: Origin,
 }
 
-/// TOML inside the text. Its strings are taken as they are.
-struct Inline<'a>(&'a Origin);
+impl Inline {
+    /// The array or table that `text` is written as, if it is one.
+    fn collection(&self, text: &str, depth: usize) -> Option<Value<Template>> {
+        let value = DeValue::parse(text.trim()).ok()?;
+        let node = self.node(value, depth).ok()?;
+        matches!(node.value, Value::Array(_) | Value::Table(_)).then_some(node.value)
+    }
+}
 
-impl Source for Inline<'_> {
-    fn origin(&self, _: usize) -> Origin {
-        self.0.clone()
+impl Source for Inline {
+    fn place(&self, _: usize) -> Place {
+        Place::new(self.origin.clone(), Some(Arc::clone(&self.raw)))
     }
 
     fn string(&self, text: &str) -> Result<Template, InvalidReference> {

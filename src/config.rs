@@ -109,6 +109,9 @@ impl Config {
     /// A reference also counts when a later layer has replaced it. Overriding a derived value then
     /// does not make the values it was built from look unused.
     ///
+    /// Reading a variable such as `{ port = 1 }` as a string reads every key in that text, but not
+    /// the other keys that the table has from the files.
+    ///
     /// # Errors
     ///
     /// Returns [`Error::Unused`] for the first value that nothing has read.

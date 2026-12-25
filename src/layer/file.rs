@@ -11,7 +11,7 @@ use super::Source;
 use crate::{
     Error, Origin,
     reference::{InvalidReference, Template},
-    tree::Node,
+    tree::{Node, Place},
 };
 
 /// Reads the file at `path`, or returns `None` if it does not exist.
@@ -53,14 +53,15 @@ struct File {
 }
 
 impl Source for File {
-    fn origin(&self, offset: usize) -> Origin {
+    fn place(&self, offset: usize) -> Place {
         let index = self.characters.partition_point(|&start| start < offset);
         let line = self.lines.partition_point(|&start| start <= index);
-        Origin::File {
+        let origin = Origin::File {
             path: Arc::clone(&self.path),
             line,
             column: index - self.lines[line - 1] + 1,
-        }
+        };
+        Place::new(origin, None)
     }
 
     fn string(&self, text: &str) -> Result<Template, InvalidReference> {
