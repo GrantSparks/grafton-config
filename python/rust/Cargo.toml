@@ -1,7 +1,7 @@
 [package]
 name = "grafton-config-python"
 # The same as that of the crate, which a test checks.
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 authors = ["Grant Sparks <grant@grafton.ai>"]
 description = "The part of the Python package grafton-config that is written in Rust"

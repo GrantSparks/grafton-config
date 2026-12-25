@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Before 1.0, a version such as 0.5.0 can need changes in a program or in its configuration. One such
 as 0.5.1 does not, but it can report a mistake in a configuration that went unnoticed before.
 
-## [Unreleased]
+## [0.4.1] - 2026-12-25
 
 **A program can now fail when it starts, with a configuration that 0.4.0 loaded.** The first two
 fixes report mistakes that went unnoticed. The rules behind them are not new.
