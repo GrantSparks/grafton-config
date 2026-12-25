@@ -176,18 +176,23 @@ compiler built the wheel, and for what. That belongs in a bug report.
 
 ## Working on this package
 
-`python/test.sh` builds a wheel, installs it outside of the checkout, and tests it. It needs Rust and
-[uv](https://docs.astral.sh/uv/). `tests/cases.toml` in the repository has the cases that this package
-and the crate both have to pass. The tests in here are for what only exists in Python.
+`python/test.sh` builds a wheel, installs it outside of the checkout, and tests it with the oldest and
+the newest supported Python. It needs Rust and [uv](https://docs.astral.sh/uv/). When a new Python
+comes out, update the version in the script.
+
+`tests/cases.toml` in the repository has the cases that this package and the crate both have to pass.
+The tests in here are for what only exists in Python.
 
 A tag such as `v0.4.0` releases the crate and the package. Each has its own workflow, which does not
 wait for the other, so let both pass on `main` first. Before anything reaches PyPI, `python.yml`:
 
 1. Builds a source distribution, and optimized wheels for every system above.
 2. Checks that each wheel uses nothing outside of the stable ABI.
-3. Installs each wheel on a fresh machine, with the oldest and the newest supported Python, and runs
-   the tests.
+3. Tests each wheel on a fresh machine, with the same two versions of Python.
 4. Checks that the tag is the version of these files, and publishes them unchanged.
 
-Started by hand on a branch, it does the first three steps without a release. Update the newest Python
-in that workflow when there is a new one.
+Started by hand on a branch, it does the first three steps without a release.
+
+If a workflow fails for a reason outside of the sources, repeat only its failed jobs, with
+`gh run rerun <run> --failed`. If a source has to change, the crate and the package both get a new
+version, because neither registry takes the same one twice.
