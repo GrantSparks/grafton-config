@@ -54,6 +54,10 @@ loader.set("server.port", "6432", "flag --port")
 assert loader.load().read("server.url", str) == "postgresql://localhost:6432/mydb"
 ```
 
+Text from `env` and `set` counts as it is. The variables of the process are UTF-8, as they are for
+the crate, even if the locale of the system says something else. Text that is not valid Unicode is
+an error if it sets a value, and does not matter in any other variable.
+
 Other threads can run while `load` reads files and resolves references. It never changes
 `os.environ`.
 

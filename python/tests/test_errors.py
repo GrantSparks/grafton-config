@@ -111,7 +111,8 @@ def test_an_error_has_the_fields_of_the_crate(
     assert type(error) is kind
     names = [field.name for field in dataclasses.fields(error)]
     assert {name: getattr(error, name) for name in names} == {"message": str(error), **fields}
-    assert "hunter2" not in repr(error)
+    assert "hunter2" not in repr((error, error.args))
+    assert (error.__cause__, error.__context__) == (None, None)
     # Tools that report errors can show the variables of every function.
     stack = traceback.TracebackException.from_exception(error, capture_locals=True).stack
     assert "hunter2" not in str([frame.locals for frame in stack if frame.filename != __file__])

@@ -5,14 +5,16 @@
 
 mod convert;
 mod schema;
+mod text;
 
-use std::{ffi::OsString, path::PathBuf};
+use std::path::PathBuf;
 
 use grafton_config::Loader;
-use pyo3::{prelude::*, types::PyString};
+use pyo3::prelude::*;
 
 use convert::{origin, raise};
 use schema::{Schema, Value};
+use text::Text;
 
 #[pymodule]
 mod _native {
@@ -34,8 +36,8 @@ fn load(
     directory: PathBuf,
     env_prefix: Option<String>,
     env_vars: Vec<(String, String)>,
-    env: Vec<(OsString, OsString)>,
-    overrides: Vec<(String, Bound<'_, PyString>, String)>,
+    env: Vec<(Text, Text)>,
+    overrides: Vec<(String, Text, String)>,
 ) -> PyResult<Config> {
     let mut loader = Loader::new(directory).env(env);
     if let Some(prefix) = env_prefix {
@@ -45,11 +47,6 @@ fn load(
         loader = loader.env_var(name, key);
     }
     for (key, text, source) in overrides {
-        let text = match text.to_str() {
-            Ok(text) => text.into(),
-            // The command line had other bytes than text. The crate says which flag that was.
-            Err(_) => text.extract::<OsString>()?,
-        };
         loader = loader.set(key, text, source);
     }
     let config = py.detach(|| loader.load());

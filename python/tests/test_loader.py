@@ -85,33 +85,72 @@ def test_a_value_can_be_a_path(tmp_path: Path) -> None:
     assert loader.load().read("file", str) == f"{tmp_path}/x"
 
 
-@pytest.mark.skipif(os.name == "nt", reason="variables and flags are Unicode on Windows")
-def test_only_our_texts_must_be_utf8(load: Load, tmp_path: Path) -> None:
-    bad = os.fsdecode(b"\xff")
-    load("", {bad: bad})
-    with pytest.raises(errors.InvalidOverrideError):
-        load("", {"APP_PASSWORD": bad})
-    loader = Loader(tmp_path, env={})
-    loader.set("password", bad, "flag --password")
-    with pytest.raises(errors.InvalidOverrideError) as raised:
-        loader.load()
-    assert str(raised.value) == "flag --password: `password` is not valid UTF-8"
+# The first surrogate stands for nothing. With the second one, Python keeps the byte 0xFF.
+@pytest.mark.parametrize("bad", ["hunter2\ud800", "\udcffhunter2"])
+def test_only_our_texts_must_be_unicode(
+    bad: str, load: Load, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    load("", {bad: bad}).deny_unused()
+    with pytest.raises(errors.ConfigSyntaxError, match="the name is not valid UTF-8"):
+        load("", {f"APP_{bad}": "x"})
+
+    mapping = Loader(tmp_path, env_prefix="APP", env={"APP_PASSWORD": bad})
+    process = Loader(tmp_path, env_prefix="APP")
+    flag = Loader(tmp_path, env={})
+    flag.set("password", bad, "flag --password")
+    variable = "environment variable APP_PASSWORD"
+    for loader, source in [(mapping, variable), (process, variable), (flag, "flag --password")]:
+        with monkeypatch.context() as patch, pytest.raises(errors.InvalidOverrideError) as raised:
+            patch.setattr(os, "environ", {"APP_PASSWORD": bad})
+            loader.load()
+        error = raised.value
+        assert str(error) == f"{source}: `password` is not valid UTF-8"
+        # An error of a codec would have the whole text.
+        assert "hunter2" not in repr((error, error.args))
+        assert (error.__cause__, error.__context__) == (None, None)
 
 
-JÖRG = """
+EVERY_WAY = r"""
+import os
 import sys
 from grafton_config import Loader
-loader = Loader(sys.argv[1], env={})
-loader.set("name", "J\\xf6rg", "the test")
-assert loader.load().read("name", str) == "J\\xf6rg"
+
+if sys.platform == "linux":
+    assert sys.getfilesystemencoding() == "ascii"
+name = "J\xf6rg"
+
+
+def read(env=None, flag=None):
+    loader = Loader(sys.argv[1], env_prefix="APP", env=env)
+    if flag is not None:
+        loader.set("name", flag, "the test")
+    return loader.load().read("name", str)
+
+
+# What the program has is text, and what the system has is UTF-8.
+assert read({"APP_NAME": name, "OTHER": name}) == read({}, name) == name
+assert read() == read(dict(os.environ)) == read({}, os.environ["APP_NAME"]) == name
 """
 
 
-def test_text_from_the_program_does_not_depend_on_the_locale(tmp_path: Path) -> None:
+def test_text_does_not_depend_on_the_locale(tmp_path: Path) -> None:
     (tmp_path / "default.toml").write_text("")
     ascii_only = {"LC_ALL": "C", "PYTHONCOERCECLOCALE": "0", "PYTHONUTF8": "0"}
-    command = [sys.executable, "-c", JÖRG, str(tmp_path)]
-    subprocess.run(command, env=os.environ | ascii_only, check=True)
+    command = [sys.executable, "-c", EVERY_WAY, str(tmp_path)]
+    subprocess.run(command, env=os.environ | ascii_only | {"APP_NAME": "Jörg"}, check=True)
+
+
+@pytest.mark.skipif(not os.supports_bytes_environ, reason="variables are Unicode here")
+def test_variables_are_utf8_in_every_locale(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "default.toml").write_text("")
+    loader = Loader(tmp_path, env_prefix="APP")
+    with monkeypatch.context() as patch:
+        # In Latin-1, every byte is a character.
+        patch.setattr(os, "environ", {"APP_NAME": "Jörg".encode().decode("latin-1")})
+        patch.setattr(os, "fsencode", lambda text: text.encode("latin-1"))
+        assert loader.load().read("name", str) == "Jörg"
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a named pipe")

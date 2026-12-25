@@ -19,6 +19,13 @@ fixes report mistakes that went unnoticed. The rules behind them are not new.
 - `Config::deny_unused` finds a misspelled key in a file when a variable or a flag overrides the
   table around it, and the program reads that table as a string. Until now, reading the text of the
   override counted for the whole table.
+- The Python package takes any text in `env`, whatever the locale. Until now, text outside of ASCII
+  was an error in the `C` locale, even in a variable that sets nothing. In a locale with an encoding
+  other than UTF-8 and ASCII, a copy of `os.environ` now counts as the text that Python shows.
+  Without `env`, the variables of the process are UTF-8 as before.
+- In the Python package, text that is not valid Unicode is an `InvalidOverrideError` if it sets a
+  value, and is ignored otherwise. Until now, some of it was a `UnicodeEncodeError`. That has all of
+  the text in it, so a secret could end up in a log.
 
 ## [0.4.0] - 2026-12-25
 

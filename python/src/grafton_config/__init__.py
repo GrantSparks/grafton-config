@@ -42,7 +42,18 @@ _T = TypeVar("_T")
 def _environment() -> list[tuple[str, str]]:
     """The variables of the process. Meanwhile, another thread can remove some of them."""
     texts = ((name, os.environ.get(name)) for name in list(os.environ))
-    return [(name, text) for name, text in texts if text is not None]
+    return [(_utf8(name), _utf8(text)) for name, text in texts if text is not None]
+
+
+def _utf8(text: str) -> str:
+    """Reads what the system has for `text` as UTF-8. Python has read it as the locale says."""
+    if not os.supports_bytes_environ:
+        return text
+    try:
+        return os.fsencode(text).decode("utf-8", "surrogateescape")
+    except UnicodeEncodeError:
+        # This is not from the system. The program has put something else in place of `os.environ`.
+        return text
 
 
 @final
@@ -73,7 +84,8 @@ class Loader:
         "server.port"}`. Of several names for one key, the first that is set counts.
 
         `env` is used in place of the environment of the process. An empty mapping has no variables
-        in it, and `None` stands for `os.environ` at the time of `load`.
+        in it, and `None` stands for `os.environ` at the time of `load`. The texts in a mapping
+        count as they are. Those of the process are UTF-8, even if the locale says something else.
         """
         self._directory = os.fspath(directory)
         self._env_prefix = env_prefix
