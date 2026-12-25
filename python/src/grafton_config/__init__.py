@@ -138,8 +138,8 @@ class Config:
         """Reads the value at `key`, such as `server.port`, as `str`, `bool`, `int` or `float`.
 
         The type decides how the text of a variable is read. `007` is `7` as an `int`, and stays
-        `"007"` as a `str`. An `int` is at least -2**63 and less than 2**64. Text that is something
-        else and a number that does not fit are errors.
+        `"007"` as a `str`. An `int` is at least `-2**63` and less than `2**64`. Text that is
+        something else and a number that does not fit are errors.
 
         Raises `errors.MissingKeyError` if nothing is defined there, `errors.MismatchError` if the
         value is something else, `errors.InvalidKeyError` if `key` is not written like one, and

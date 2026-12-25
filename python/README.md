@@ -85,7 +85,7 @@ only the keys that it needs, as in
 | --- | --- |
 | `str` | Text, or a date or time as text. The text of a variable or a flag, exactly as it is |
 | `bool` | `true` or `false` |
-| `int` | An integer from -2**63 to 2**64 - 1 |
+| `int` | An integer from `-2**63` to `2**64 - 1` |
 | `float` | Any number |
 | `list[T]` | An array |
 | `dict[str, T]` | A table with any keys. They are sorted, and not in the order of the file |
