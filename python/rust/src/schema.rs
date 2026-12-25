@@ -1,6 +1,6 @@
 //! Reads values as a description says that Python has made from type hints.
 
-use std::{collections::BTreeMap, fmt, sync::Arc};
+use std::{cell::Cell, collections::BTreeMap, fmt, sync::Arc};
 
 use pyo3::prelude::*;
 use serde::{
@@ -100,12 +100,21 @@ pub enum Value {
     Table(BTreeMap<String, Self>),
 }
 
+/// Reads a value as `schema` says.
+#[derive(Clone, Copy)]
+pub struct Reader<'a> {
+    pub schema: &'a Schema,
+    /// Where the key goes if a table lacks a required one. An error of serde has it only in its
+    /// message.
+    pub missing_key: &'a Cell<Option<String>>,
+}
+
 /// Asks for each value as what it has to be. That decides how the text of a variable is read.
-impl<'de> DeserializeSeed<'de> for &Schema {
+impl<'de> DeserializeSeed<'de> for Reader<'_> {
     type Value = Value;
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
-        match *self.0 {
+        match *self.schema.0 {
             Kind::Bool => deserializer.deserialize_bool(self),
             Kind::Int => deserializer.deserialize_i128(self),
             Kind::Float => deserializer.deserialize_f64(self),
@@ -118,11 +127,11 @@ impl<'de> DeserializeSeed<'de> for &Schema {
 
 /// Takes what is there if it is what was asked for. Messages have the names that types have in
 /// Python.
-impl<'de> Visitor<'de> for &Schema {
+impl<'de> Visitor<'de> for Reader<'_> {
     type Value = Value;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match &*self.0 {
+        f.write_str(match &*self.schema.0 {
             Kind::Bool => "bool",
             Kind::Int => "int",
             Kind::Float => "float",
@@ -134,7 +143,7 @@ impl<'de> Visitor<'de> for &Schema {
     }
 
     fn visit_bool<E: Error>(self, value: bool) -> Result<Value, E> {
-        match *self.0 {
+        match *self.schema.0 {
             Kind::Bool => Ok(Value::Bool(value)),
             _ => Err(E::invalid_type(Unexpected::Bool(value), &self)),
         }
@@ -142,7 +151,7 @@ impl<'de> Visitor<'de> for &Schema {
 
     #[expect(clippy::cast_precision_loss, reason = "a float is what was asked for")]
     fn visit_i64<E: Error>(self, value: i64) -> Result<Value, E> {
-        match *self.0 {
+        match *self.schema.0 {
             Kind::Int => Ok(Value::Int(value.into())),
             Kind::Float => Ok(Value::Float(value as f64)),
             _ => Err(E::invalid_type(Unexpected::Signed(value), &self)),
@@ -151,7 +160,7 @@ impl<'de> Visitor<'de> for &Schema {
 
     #[expect(clippy::cast_precision_loss, reason = "a float is what was asked for")]
     fn visit_u64<E: Error>(self, value: u64) -> Result<Value, E> {
-        match *self.0 {
+        match *self.schema.0 {
             Kind::Int => Ok(Value::Int(value.into())),
             Kind::Float => Ok(Value::Float(value as f64)),
             _ => Err(E::invalid_type(Unexpected::Unsigned(value), &self)),
@@ -159,25 +168,25 @@ impl<'de> Visitor<'de> for &Schema {
     }
 
     fn visit_f64<E: Error>(self, value: f64) -> Result<Value, E> {
-        match *self.0 {
+        match *self.schema.0 {
             Kind::Float => Ok(Value::Float(value)),
             _ => Err(E::invalid_type(Unexpected::Float(value), &self)),
         }
     }
 
     fn visit_str<E: Error>(self, value: &str) -> Result<Value, E> {
-        match *self.0 {
+        match *self.schema.0 {
             Kind::Str => Ok(Value::Str(value.to_owned())),
             _ => Err(E::invalid_type(Unexpected::Str(value), &self)),
         }
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Value, A::Error> {
-        let Kind::List(item) = &*self.0 else {
+        let Kind::List(schema) = &*self.schema.0 else {
             return Err(A::Error::invalid_type(Unexpected::Seq, &self));
         };
         let mut values = Vec::new();
-        while let Some(value) = items.next_element_seed(item)? {
+        while let Some(value) = items.next_element_seed(Reader { schema, ..self })? {
             values.push(value);
         }
         Ok(Value::List(values))
@@ -185,16 +194,17 @@ impl<'de> Visitor<'de> for &Schema {
 
     fn visit_map<A: MapAccess<'de>>(self, mut entries: A) -> Result<Value, A::Error> {
         let mut values = BTreeMap::new();
-        match &*self.0 {
-            Kind::Dict(value) => {
+        match &*self.schema.0 {
+            Kind::Dict(schema) => {
                 while let Some(key) = entries.next_key()? {
-                    values.insert(key, entries.next_value_seed(value)?);
+                    values.insert(key, entries.next_value_seed(Reader { schema, ..self })?);
                 }
             }
             Kind::Table { fields, .. } => {
                 while let Some(key) = entries.next_key::<String>()? {
-                    if let Some(field) = fields.iter().find(|field| field.key == key) {
-                        values.insert(key, entries.next_value_seed(&field.schema)?);
+                    let field = fields.iter().find(|field| field.key == key);
+                    if let Some(Field { schema, .. }) = field {
+                        values.insert(key, entries.next_value_seed(Reader { schema, ..self })?);
                     } else {
                         // This does not count as reading the value, so `deny_unused` can report it.
                         entries.next_value::<IgnoredAny>()?;
@@ -202,6 +212,7 @@ impl<'de> Visitor<'de> for &Schema {
                 }
                 for Field { key, required, .. } in fields {
                     if *required && !values.contains_key(key) {
+                        self.missing_key.set(Some(key.clone()));
                         return Err(A::Error::custom(format_args!("missing field `{key}`")));
                     }
                 }

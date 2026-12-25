@@ -12,6 +12,11 @@ as 0.5.1 does not, but it can report a mistake in a configuration that went unno
 **A program can now fail when it starts, with a configuration that 0.4.0 loaded.** The first two
 fixes report mistakes that went unnoticed. The rules behind them are not new.
 
+### Added
+
+- In the Python package, a `MismatchError` for a table that lacks a key has that key as its
+  `missing_key`. Until now, only the message named it.
+
 ### Fixed
 
 - A variable or a flag for a key inside `run_mode`, such as `APP_RUN_MODE__NAME`, is an error. Until

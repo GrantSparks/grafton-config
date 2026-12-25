@@ -5,10 +5,15 @@ use pyo3::{prelude::*, types::PyTuple};
 
 /// The Python exception for `error`, or the one that keeps it from being made.
 pub fn raise(py: Python<'_>, error: Error) -> PyErr {
-    exception(py, error).unwrap_or_else(|error| error)
+    raise_from_read(py, error, None)
 }
 
-fn exception(py: Python<'_>, error: Error) -> PyResult<PyErr> {
+/// The same for an error from reading. If a table lacks a key, that is `missing_key`.
+pub fn raise_from_read(py: Python<'_>, error: Error, missing_key: Option<String>) -> PyErr {
+    exception(py, error, missing_key).unwrap_or_else(|error| error)
+}
+
+fn exception(py: Python<'_>, error: Error, missing_key: Option<String>) -> PyResult<PyErr> {
     let errors = py.import("grafton_config.errors")?;
     let message = error.to_string();
     let segments = |key: &KeyPath| PyTuple::new(py, key.segments());
@@ -59,9 +64,10 @@ fn exception(py: Python<'_>, error: Error) -> PyResult<PyErr> {
             "NotTextError",
             (message, segments(key)?, segments(target)?, place(origin)?),
         ),
-        Error::Mismatch { key, origin, .. } => {
-            errors.call_method1("MismatchError", (message, segments(key)?, place(origin)?))
-        }
+        Error::Mismatch { key, origin, .. } => errors.call_method1(
+            "MismatchError",
+            (message, segments(key)?, place(origin)?, missing_key),
+        ),
         Error::Unused { key, origin } => {
             errors.call_method1("UnusedError", (message, segments(key)?, place(origin)?))
         }

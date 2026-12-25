@@ -7,13 +7,13 @@ mod convert;
 mod schema;
 mod text;
 
-use std::path::PathBuf;
+use std::{cell::Cell, path::PathBuf};
 
 use grafton_config::Loader;
 use pyo3::prelude::*;
 
-use convert::{origin, raise};
-use schema::{Schema, Value};
+use convert::{origin, raise, raise_from_read};
+use schema::{Reader, Schema, Value};
 use text::Text;
 
 #[pymodule]
@@ -60,11 +60,16 @@ struct Config(grafton_config::Config);
 impl Config {
     /// Reads the value at `key`, or everything if that is `None`.
     fn read(&self, py: Python<'_>, key: Option<&str>, schema: &Schema) -> PyResult<Value> {
+        let missing_key = Cell::default();
+        let reader = Reader {
+            schema,
+            missing_key: &missing_key,
+        };
         let value = key.map_or_else(
-            || self.0.extract_seed(schema),
-            |key| self.0.extract_at_seed(key, schema),
+            || self.0.extract_seed(reader),
+            |key| self.0.extract_at_seed(key, reader),
         );
-        value.map_err(|error| raise(py, error))
+        value.map_err(|error| raise_from_read(py, error, missing_key.take()))
     }
 
     /// Where the key and its value come from.

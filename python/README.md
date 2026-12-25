@@ -129,6 +129,9 @@ except ConfigError as error:
 positions and the run mode. No other value from the configuration is ever in such an error, or in the
 `repr` of a `Loader` or a `Config`, because it may be secret.
 
+If a table lacks the key of a field that needs one, the `missing_key` of the `MismatchError` is that
+key, such as `"port"`, and its `key` leads to the table.
+
 Two other exceptions from `extract` are about the class, and not a `ConfigError`:
 
 - A class that cannot be read is a `TypeError`, which names the field. Examples are other types, a

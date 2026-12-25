@@ -128,6 +128,8 @@ class MismatchError(ConfigError):
     key: Key
     """The value. This is empty for the whole configuration."""
     origin: Origin
+    missing_key: str | None = None
+    """The key that the table lacks, if that is what is wrong. A dot in it has no meaning."""
 
 
 @dataclass(eq=False)

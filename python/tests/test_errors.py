@@ -71,7 +71,7 @@ ERRORS: list[tuple[dict[str, str], tuple[str, str] | None, type[ConfigError], di
         files("a = [{ b = 'hunter2' }]"),
         None,
         errors.MismatchError,
-        {"key": ("a", "0", "b"), "origin": at(1, 12)},
+        {"key": ("a", "0", "b"), "origin": at(1, 12), "missing_key": None},
     ),
     (
         files("a = 1\n[b]\n'c.d' = 'hunter2'"),

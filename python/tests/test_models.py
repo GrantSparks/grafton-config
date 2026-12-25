@@ -1,5 +1,7 @@
 """Reading dataclasses. The shared cases compare them with structs in Rust."""
 
+import copy
+import pickle
 from dataclasses import KW_ONLY, InitVar, dataclass, field, make_dataclass
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Optional
 
@@ -182,10 +184,10 @@ def test_errors_say_which_part_is_wrong(load: Load) -> None:
     config = load("servers = [{ host = 'h', port = 1 }, { host = 'h', prot = 1 }, 5]")
     with pytest.raises(errors.MismatchError, match="missing field `port`") as raised:
         config.extract(Model)
-    assert raised.value.key == ("servers", "1")
+    assert (raised.value.key, raised.value.missing_key) == (("servers", "1"), "port")
     with pytest.raises(errors.MismatchError, match="expected Server, found an integer") as raised:
         config.extract(Server, key="servers.2")
-    assert raised.value.key == ("servers", "2")
+    assert (raised.value.key, raised.value.missing_key) == (("servers", "2"), None)
     with pytest.raises(errors.MismatchError, match="expected dict, found an array"):
         config.extract(dict[str, int], key="servers")
     # The misspelled key is still there to be found.
@@ -194,6 +196,33 @@ def test_errors_say_which_part_is_wrong(load: Load) -> None:
         config.deny_unused()
     assert str(unused.value.origin).endswith("default.toml:1:59")
     assert unused.value.key == ("servers", "1", "prot")
+
+
+def test_a_missing_key_is_named_as_it_is_in_the_table(load: Load) -> None:
+    @dataclass
+    class Client:
+        port: int = field(metadata={"grafton_config.key": "http.port"})
+
+    config = load("clients = [{ 'http.port' = 1 }, { http = { port = 1 } }]")
+    with pytest.raises(errors.MismatchError, match="missing field `http.port`") as raised:
+        config.extract(list[Client], key="clients")
+    error = raised.value
+    assert (error.key, error.missing_key) == (("clients", "1"), "http.port")
+    # Nothing is written for the key itself, so this is where the table starts.
+    assert str(error.origin).endswith("default.toml:1:33")
+    for other in [pickle.loads(pickle.dumps(error)), copy.copy(error)]:
+        assert other.missing_key == "http.port"
+
+
+def test_a_key_with_a_default_is_not_the_missing_key(load: Load) -> None:
+    @dataclass
+    class Client:
+        port: int = 80
+
+    config = load("clients = [{}, { port = 'x' }]")
+    with pytest.raises(errors.MismatchError, match="expected int, found a string") as raised:
+        config.extract(list[Client], key="clients")
+    assert (raised.value.key, raised.value.missing_key) == (("clients", "1", "port"), None)
 
 
 def test_an_exception_of_the_constructor_is_not_changed(load: Load) -> None:

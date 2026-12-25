@@ -170,8 +170,9 @@ class Config:
         unless it has another one in `field(metadata={"grafton_config.key": "max-size"})`.
 
         If a key is not set, its field gets its default. Without a default, a field that can be
-        `None` is `None`, and any other is an error. So is a `key` that is not set, and a value that
-        is set but wrong.
+        `None` is `None`, and any other is a `MismatchError`, which has the key as its
+        `missing_key`. A `key` that is not set is an error too, and so is a value that is set but
+        wrong.
 
         Raises the same errors as `read`, and `TypeError` for a class that cannot be read. An
         exception from the constructor of a class is not changed, so it can show a value.
