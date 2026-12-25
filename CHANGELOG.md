@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+Before 1.0, a version such as 0.5.0 can need changes in a program or in its configuration. One such
+as 0.5.1 does not, but it can report a mistake in a configuration that went unnoticed before.
+
+## [Unreleased]
+
+**A program can now fail when it starts, with a configuration that 0.4.0 loaded.** The fix
+reports a mistake that went unnoticed. The rule behind it is not new.
+
+### Fixed
+
+- A variable or a flag for a key inside `run_mode`, such as `APP_RUN_MODE__NAME`, is an error. Until
+  now it selected no run mode, and the program ran with the defaults.
 
 ## [0.4.0] - 2026-12-25
 

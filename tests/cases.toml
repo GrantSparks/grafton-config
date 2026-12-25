@@ -85,6 +85,35 @@ files."dev.toml" = ""
 files."local.toml" = "\nrun_mode = 'prod'"
 error.MisplacedRunMode = "local.toml:2:12: `run_mode` belongs in default.toml, because it decides which files are read"
 
+[["nothing can be inside the run mode"]]
+# Without the error, this would load the defaults.
+files."default.toml" = "tier = 'development'"
+files."prod.toml" = "tier = 'production'"
+env.APP_RUN_MODE__NAME = "prod"
+error.InvalidOverride = "environment variable APP_RUN_MODE__NAME: `run_mode.name` cannot be nested under `run_mode`"
+
+[["nothing can be inside the run mode"]]
+files."default.toml" = ""
+env_vars = [["MODE", "run_mode.name"]]
+env.MODE = "prod"
+error.InvalidOverride = "environment variable MODE: `run_mode.name` cannot be nested under `run_mode`"
+
+[["nothing can be inside the run mode"]]
+# The file of the run mode does not even have to exist.
+files."default.toml" = ""
+run_mode = "prod"
+set = [["run_mode.a.b", "1", "flag --mode"]]
+error.InvalidOverride = "flag --mode: `run_mode.a.b` cannot be nested under `run_mode`"
+
+[["nothing can be inside the run mode"]]
+# This is one key with a dot in it.
+files."default.toml" = ""
+set = [["'run_mode.name'", "prod", "flag --name"]]
+steps = [
+    { read = "str", at = "'run_mode.name'", value = "prod" },
+    { unused = "" },
+]
+
 # Variables, and values from the program
 
 [["the type decides how text is read"]]

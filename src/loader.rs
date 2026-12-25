@@ -209,9 +209,16 @@ fn select_run_mode<'a>(
     overrides: &'a [Override],
 ) -> Result<Option<(&'a str, &'a Origin)>, Error> {
     let key = run_mode_key();
-    let last = overrides.iter().rfind(|over| over.key == key);
-    let node = last.map(|over| &over.node);
-    let Some(node) = node.or_else(|| default.find(key.segments())) else {
+    let mut node = default.find(key.segments());
+    for over in overrides {
+        match over.key.segments().strip_prefix(key.segments()) {
+            Some([]) => node = Some(&over.node),
+            // The run mode is text, so nothing can be inside it.
+            Some(_) => return Err(over.error("cannot be nested under `run_mode`")),
+            None => {}
+        }
+    }
+    let Some(node) = node else {
         return Ok(None);
     };
     let origin = &node.place.origin;
