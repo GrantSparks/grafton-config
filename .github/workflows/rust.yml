@@ -39,7 +39,27 @@ jobs:
         with:
           toolchain: ${{ steps.minimum.outputs.version || matrix.rust }}
       - uses: &rust-cache Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # The other jobs do not build the second one, so their caches should not depend on it.
+          workspaces: |
+            .
+            ${{ matrix.os == 'ubuntu-latest' && matrix.rust == 'stable' && 'python/rust' || '' }}
       - run: cargo test
+      # Once is enough here. python.yml builds and tests the wheels for every system.
+      - name: Test the Python package, unless only a text about the crate has changed
+        if: matrix.os == 'ubuntu-latest' && matrix.rust == 'stable'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # This also tests if there is no base, or if git cannot compare with it.
+          if git fetch --depth 1 origin "$BASE" &&
+            git diff --quiet "$BASE" HEAD -- . ':!README.md' ':!CHANGELOG.md'
+          then
+            echo "Nothing that the package is made of has changed."
+            exit 0
+          fi
+          pipx install uv==0.14.0
+          python/test.sh
 
   lint:
     name: Lint

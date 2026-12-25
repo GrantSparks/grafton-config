@@ -166,6 +166,12 @@ read. It does not need a `toml::Value` for that. It can pass its own `serde::de:
 wants. Then everything works as it does with a struct. To see such a seed at work, run
 `cargo run --example fields host:text port:integer` in this repository.
 
+## Python
+
+The package [`grafton-config` for Python](https://github.com/GrantSparks/grafton-config/tree/main/python)
+reads the same files by the same rules, into single values and dataclasses. This crate does the work
+in it.
+
 ## Background
 
 [Configuration Management for Rust Applications](https://blog.grafton.ai/configuration-management-for-rust-applications-15b2a0346b80)

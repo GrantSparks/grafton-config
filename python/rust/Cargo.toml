@@ -1,0 +1,36 @@
+[package]
+name = "grafton-config-python"
+# The same as that of the crate, which a test checks.
+version = "0.3.0"
+edition = "2024"
+authors = ["Grant Sparks <grant@grafton.ai>"]
+description = "The part of the Python package grafton-config that is written in Rust"
+license = "Apache-2.0"
+repository = "https://github.com/GrantSparks/grafton-config"
+publish = false
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+# The tests are written in Python.
+test = false
+
+[dependencies]
+grafton-config = { path = "../.." }
+pyo3 = { version = "0.30", features = ["abi3-py311"] }
+serde = { version = "1", default-features = false, features = ["std"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+strip = true
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+nursery = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+
+# This keeps PyO3 out of the crate's dependencies and away from its minimum Rust version.
+[workspace]

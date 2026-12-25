@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   count it as read.
 - `Config::extract_seed` and `Config::extract_at_seed`, for programs that learn only when they run
   what to read.
+- A [package for Python](https://github.com/GrantSparks/grafton-config/tree/main/python), with typed
+  reads, dataclasses, origins, and an exception for every kind of error.
 
 ### Changed
 

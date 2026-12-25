@@ -1,0 +1,123 @@
+name: Python wheels
+
+# PyPI knows this file by its name, and lets it publish the package.
+#
+# Every tag runs this. Other than that, it runs only for what can differ between systems. rust.yml
+# tests each change to the package on Linux.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths: &paths
+      - .github/workflows/python.yml
+      - python/pyproject.toml
+      - python/rust/**
+      - python/test.sh
+      - python/uv.lock
+  pull_request:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build (${{ matrix.os }})
+    strategy:
+      matrix:
+        include:
+          # This wheel is built from the source distribution, so that has to be complete.
+          - os: ubuntu-latest
+            options: --zig --sdist
+          - os: ubuntu-24.04-arm
+            options: --zig
+          - os: macos-latest
+          - os: windows-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      # The test job uses the steps and pins that are named here.
+      #
+      # On Windows, git would change line ends, and make a text of the link to the licence.
+      - &git
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.symlinks true
+      - uses: &checkout actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: 1.100.1
+          components: clippy, rustfmt
+      - &uv
+        run: pipx install uv==0.14.0
+      - name: Check the Rust code
+        if: matrix.os == 'ubuntu-latest'
+        working-directory: python/rust
+        run: |
+          cargo fmt --check
+          cargo clippy --locked -- -D warnings
+      - name: Build and audit
+        working-directory: python
+        run: |
+          uv sync --locked --only-group release
+          uv run --no-sync maturin build --release --locked --out dist ${{ matrix.options }}
+          uv run --no-sync abi3audit --strict --verbose dist/*.whl
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.os }}
+          path: python/dist
+          if-no-files-found: error
+
+  # Each wheel is installed on another machine than the one that built it.
+  test:
+    name: Test (${{ matrix.os }})
+    needs: build
+    strategy:
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - *git
+      - uses: *checkout
+      - *uv
+      - uses: &download actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ matrix.os }}
+          path: dist
+      # The oldest and the newest Python that are supported.
+      - run: UV_PYTHON=3.11 python/test.sh dist
+      - run: UV_PYTHON=3.15 python/test.sh dist
+
+  publish:
+    name: Publish
+    needs: [build, test]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: *checkout
+      - name: Check that the tag matches the version
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 --manifest-path python/rust/Cargo.toml | jq -r '.packages[0].version')
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but the version is $version"
+            exit 1
+          fi
+      - uses: *download
+        with:
+          path: dist
+          merge-multiple: true
+      # These are the files that the test job has tested. This job holds the right to publish, so it
+      # does not build anything.
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

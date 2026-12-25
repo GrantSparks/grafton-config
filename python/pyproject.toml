@@ -1,0 +1,52 @@
+[build-system]
+requires = ["maturin>=1.17,<2"]
+build-backend = "maturin"
+
+[project]
+name = "grafton-config"
+# From `rust/Cargo.toml`.
+dynamic = ["version"]
+description = "Typed, layered TOML configuration whose values can refer to each other"
+# Without the folder, the source distribution would have the README of the crate in its place.
+readme = "../python/README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Grant Sparks", email = "grant@grafton.ai" }]
+keywords = ["configuration", "config", "settings", "toml"]
+classifiers = [
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Programming Language :: Rust",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://www.grafton.ai"
+Repository = "https://github.com/GrantSparks/grafton-config"
+Changelog = "https://github.com/GrantSparks/grafton-config/blob/main/CHANGELOG.md"
+
+# `test.sh` and the workflows install what `uv.lock` has for these.
+[dependency-groups]
+test = ["pytest==9.2.0"]
+dev = [{ include-group = "test" }, "maturin==1.17.0", "mypy==2.5.0", "ruff==0.17.8"]
+release = [
+    "abi3audit==0.0.26",
+    "maturin==1.17.0",
+    # Links with an old glibc, so that a wheel for Linux does not need a new one.
+    "maturin[zig]; sys_platform == 'linux'",
+]
+
+[tool.maturin]
+module-name = "grafton_config._native"
+
+[tool.mypy]
+# The oldest one that is supported. Otherwise it is the one that runs mypy.
+python_version = "3.11"
+strict = true
+
+[tool.pytest]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
